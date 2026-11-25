@@ -21,6 +21,7 @@ ANNOTATION_SECTION = ".hbngannot"
 BLOCK_TABLE_SECTION = ".hbngbbt"
 INDEX_SECTION = ".hbngidx"
 INFO_SECTION = ".hbnginfo"
+FORMS_SECTION = ".hbngforms"
 FORMAT_VERSION = 2  # of the table, its index and the annotations, in .hbnginfo
 INSTRUCTION_SIZE = 4
 WORD_SIZE = 4
@@ -269,6 +270,53 @@ def block_words(entry: Entry, annotations: bytes, base: int) -> tuple[int, ...]:
         msg = f"{entry.words} words at {entry.annotation:#x}, not 4-aligned inside {ANNOTATION_SECTION}"
         raise FramingError(msg, entry.address)
     return struct.unpack_from(f"<{entry.words}I", annotations, start)
+
+
+def form_starts(data: bytes) -> dict[int, tuple[tuple[int, int], ...]]:
+    """.hbngforms by block address: each form's first instruction index and first word index. A
+    record is 4-aligned: the block address (32 bits) and the number of forms (16 bits), then the
+    two indices of each form (16 bits)."""
+    starts: dict[int, tuple[tuple[int, int], ...]] = {}
+    pos = 0
+    while pos < len(data):
+        if len(data) - pos < 6:
+            msg = f"{FORMS_SECTION} record at {pos} truncated"
+            raise ValueError(msg)
+        address, count = struct.unpack_from("<IH", data, pos)
+        end = pos + 6 + 4 * count
+        if end > len(data):
+            msg = f"{FORMS_SECTION} record at {pos}: {count} forms past the section's end"
+            raise ValueError(msg)
+        if address in starts:
+            msg = f"{FORMS_SECTION}: two records for the block at {address:#x}"
+            raise ValueError(msg)
+        flat = struct.unpack_from(f"<{2 * count}H", data, pos + 6)
+        starts[address] = tuple(zip(flat[::2], flat[1::2], strict=True))
+        pos = (end + ENTRY_ALIGN - 1) & ~(ENTRY_ALIGN - 1)
+    return starts
+
+
+def cut_forms(
+    entry: Entry, words: tuple[int, ...], starts: tuple[tuple[int, int], ...]
+) -> list[tuple[int, int, tuple[int, ...]]]:
+    """The block's forms: (first instruction index, instruction count, words). The forms start at
+    instruction 0 and word 0, in increasing instruction order, and cover every word once."""
+    if not starts or starts[0] != (0, 0):
+        first = f"({starts[0][0]}, {starts[0][1]})" if starts else "nothing"
+        msg = f"the first form starts at {first}, not at instruction 0 and word 0"
+        raise FramingError(msg, entry.address)
+    forms: list[tuple[int, int, tuple[int, ...]]] = []
+    ends = [*starts[1:], (entry.count, len(words))]
+    for (instruction, word), (next_instruction, next_word) in zip(starts, ends, strict=True):
+        if next_instruction <= instruction or next_word < word:
+            msg = (
+                f"forms at (instruction, word) ({instruction}, {word}) then"
+                f" ({next_instruction}, {next_word}), in a block of {entry.count} instructions"
+                f" and {len(words)} words"
+            )
+            raise FramingError(msg, entry.address)
+        forms.append((instruction, next_instruction - instruction, words[word:next_word]))
+    return forms
 
 
 def read_blocks(elf: ELFFile) -> list[Block]:

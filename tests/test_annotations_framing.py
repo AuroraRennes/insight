@@ -11,6 +11,8 @@ from insight.annotations.framing import (
     block_table,
     block_texts,
     block_words,
+    cut_forms,
+    form_starts,
     read_block,
     table_issues,
 )
@@ -144,6 +146,33 @@ def test_block_words():
         block_words(Entry(0x1000, 0x2004, 2, (), words=3), annotations, 0x2000)
     with pytest.raises(FramingError, match="not 4-aligned"):
         block_words(Entry(0x1000, 0x2002, 2, (), words=1), annotations, 0x2000)
+
+
+def test_form_starts():
+    data = struct.pack("<IH4H", 0x1000, 2, 0, 0, 2, 3) + bytes(2) + struct.pack("<IH2H", 0x2000, 1, 0, 0)
+    assert form_starts(data + bytes(2)) == {0x1000: ((0, 0), (2, 3)), 0x2000: ((0, 0),)}
+    with pytest.raises(ValueError, match="past the section's end"):
+        form_starts(data[:10])
+    with pytest.raises(ValueError, match="two records for the block at 0x1000"):
+        form_starts(data[:16] * 2)
+
+
+def test_cut_forms():
+    entry = Entry(0x1000, 0, 4, (), words=5)
+    words = (10, 11, 12, 13, 14)
+    assert cut_forms(entry, words, ((0, 0), (1, 0), (3, 4))) == [
+        (0, 1, ()),
+        (1, 2, (10, 11, 12, 13)),
+        (3, 1, (14,)),
+    ]
+    with pytest.raises(FramingError, match="not at instruction 0 and word 0"):
+        cut_forms(entry, words, ((0, 1),))
+    with pytest.raises(FramingError, match=r"\(1, 2\) then \(1, 3\)"):
+        cut_forms(entry, words, ((0, 0), (1, 2), (1, 3)))
+    with pytest.raises(FramingError, match=r"\(1, 3\) then \(2, 2\)"):
+        cut_forms(entry, words, ((0, 0), (1, 3), (2, 2)))
+    with pytest.raises(FramingError, match=r"\(5, 5\) then \(4, 5\)"):
+        cut_forms(entry, words, ((0, 0), (5, 5)))
 
 
 def test_old_block_table():
