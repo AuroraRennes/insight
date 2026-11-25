@@ -1,12 +1,16 @@
+import struct
+
 import pytest
 
 from insight.annotations.framing import (
+    AnnotationFormat,
     Entry,
     FramingError,
     OldFormatError,
+    annotation_format,
     block_table,
     block_texts,
-    format_version,
+    block_words,
     read_block,
     table_issues,
 )
@@ -62,8 +66,8 @@ def test_framing_errors(text, message):
 
 
 TABLE = bytes.fromhex(
-    "00100000 00200000 0100 0000"  # one instruction, no send, no waypoint
-    "04100000 08200000 0280 0200 0100 0100"  # an stp send, ending in a waypoint
+    "00100000 00200000 0100 0000 0000 0000"  # one instruction, no send, no word, no waypoint
+    "04100000 08200000 0280 0200 0000 0100 0100 0000"  # an stp send, ending in a waypoint
 )
 
 
@@ -79,15 +83,15 @@ def test_block_table_and_texts():
 
 
 def test_table_and_its_index():
-    index = bytes.fromhex("00100000 00000000 04100000 0c000000")
+    index = bytes.fromhex("00100000 00000000 04100000 10000000")
     assert table_issues(TABLE, index) == []
     assert table_issues(TABLE, None) == [(0, "no .hbngidx")]
     assert table_issues(TABLE, index[:8]) == [(0, ".hbngidx of 8 bytes for 2 entries")]
-    wrong = bytes.fromhex("00100000 00000000 04100000 10000000")
+    wrong = bytes.fromhex("00100000 00000000 04100000 0c000000")
     assert table_issues(TABLE, wrong) == [
-        (0x1004, ".hbngidx record 1 is (0x1004, 16), the entry at 12 is this block")
+        (0x1004, ".hbngidx record 1 is (0x1004, 12), the entry at 16 is this block")
     ]
-    unsorted = TABLE[12:] + TABLE[:12]
+    unsorted = TABLE[16:] + TABLE[:16]
     assert table_issues(unsorted, None)[0] == (0x1000, "entry after 0x1004: not sorted, or overlapping")
 
 
@@ -108,11 +112,38 @@ class _Elf:
 
 
 def test_format_version():
-    format_version(_Elf(b"\x01\x00"))  # type: ignore[arg-type]
+    assert annotation_format(_Elf(b"\x02\x00\x00\x00")) is AnnotationFormat.TEXT  # type: ignore[arg-type]
+    assert annotation_format(_Elf(b"\x02\x00\x01\x00")) is AnnotationFormat.BINARY  # type: ignore[arg-type]
     with pytest.raises(ValueError, match=r"no \.hbnginfo: an old table"):
-        format_version(_Elf(None))  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="version 2, InSight reads version 1"):
-        format_version(_Elf(b"\x02\x00"))  # type: ignore[arg-type]
+        annotation_format(_Elf(None))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="version 1, InSight reads version 2"):
+        annotation_format(_Elf(b"\x01\x00"))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="annotation format 2"):
+        annotation_format(_Elf(b"\x02\x00\x02\x00"))  # type: ignore[arg-type]
+
+
+def test_entries_carry_their_word_count():
+    data = struct.pack("<IIHHHH", 0x1000, 0x2000, 0x8003, 1, 7, 2) + struct.pack(
+        "<IIHHH", 0x100C, 0x2000, 1, 0, 0
+    )
+    assert block_table(data + bytes(2)) == [
+        Entry(0x1000, 0x2000, 3, (2,), waypoint=True, words=7),
+        Entry(0x100C, 0x2000, 1, ()),
+    ]
+
+
+def test_words_in_a_text_build():
+    with pytest.raises(FramingError, match="1 annotation words in a text build"):
+        block_texts([Entry(0x1000, 0x2000, 1, (), words=1)], b"@0\nEND\n", 0x2000)
+
+
+def test_block_words():
+    annotations = struct.pack("<3I", 1, 2, 3)
+    assert block_words(Entry(0x1000, 0x2004, 2, (), words=2), annotations, 0x2000) == (2, 3)
+    with pytest.raises(FramingError, match="3 words at 0x2004"):
+        block_words(Entry(0x1000, 0x2004, 2, (), words=3), annotations, 0x2000)
+    with pytest.raises(FramingError, match="not 4-aligned"):
+        block_words(Entry(0x1000, 0x2002, 2, (), words=1), annotations, 0x2000)
 
 
 def test_old_block_table():

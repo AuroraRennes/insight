@@ -50,12 +50,15 @@ HBNG_main_annot:
 	.ascii	"END\n"
 
 	// Per block: its address and annotations, its instructions (0x8000: the last one is a branch,
-	// call, return or isb), its sends and the index of each send's instruction
+	// call, return or isb), its sends, its words (0: text) and the index of each send's instruction
 	.section .hbngbbt,"a",@progbits
 	.word	main, HBNG_main_annot
-	.hword	17, 1, 3
+	.hword	17, 1, 0, 3
 	.p2align 2
 
 	// Code with no entry: the start code
 	.section .hbngskip,"",@progbits
 	.word	_start, .Lstart_end
+
+	.section .hbngfmt,"",@progbits
+	.byte	0	// text annotations

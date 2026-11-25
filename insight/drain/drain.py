@@ -13,7 +13,7 @@ from insight.annotations.framing import (
     INDEX_RECORD,
     INDEX_SECTION,
     INSTRUCTION_SIZE,
-    format_version,
+    annotation_format,
     table_entries,
 )
 from insight.drain.events import OUTSIDE, Event, Kind
@@ -52,7 +52,7 @@ class Table:
         if table is None or index is None:
             msg = f"no {BLOCK_TABLE_SECTION} or {INDEX_SECTION}: not a post-linked HBNG executable"
             raise DrainError(msg)
-        format_version(elf)
+        annotation_format(elf)
         entries = table_entries(table.data())
         position = {offset: k for k, (offset, _) in enumerate(entries)}
         data = index.data()

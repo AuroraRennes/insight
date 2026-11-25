@@ -48,20 +48,24 @@ HBNG_syntax_annot:
 	.section .hbngbbt,"a",@progbits
 	.p2align 2
 // Each entry: the block, its text, its instructions (0x8000: the last one is a waypoint, a branch,
-// call, return or isb), its sends, then the instruction of each send. llvm-hbng-postlink sorts
-// them and adds the index and the format version.
+// call, return or isb), its sends, its words (0: text), then the instruction of each send.
+// llvm-hbng-postlink sorts them and adds the index and the format version, from the .hbngfmt
+// byte.
 	.word	HBNG_not_a_send, HBNG_not_a_send_annot
-	.hword	0x8002, 1, 0
+	.hword	0x8002, 1, 0, 0
 	.p2align 2
 	.word	HBNG_wrong_page, HBNG_wrong_page_annot
-	.hword	0x8004, 1, 1
+	.hword	0x8004, 1, 0, 1
 	.p2align 2
 	.word	HBNG_unpaired, HBNG_unpaired_annot
-	.hword	0x8002, 0
+	.hword	0x8002, 0, 0
 	.p2align 2
 	.word	HBNG_gap, HBNG_gap_annot
-	.hword	0x8002, 0
+	.hword	0x8002, 0, 0
 	.p2align 2
 	.word	HBNG_syntax, HBNG_syntax_annot
-	.hword	0x8001, 0
+	.hword	0x8001, 0, 0
 	.p2align 2
+
+	.section .hbngfmt,"",@progbits
+	.byte	0	// text annotations

@@ -1,10 +1,11 @@
-"""The framing of the annotation section: each block's '@<offset>' groups, closed by END."""
+"""The framing of the block table and the annotations: text groups, or words cut into forms."""
 
 from __future__ import annotations
 
 import re
 import struct
 from dataclasses import dataclass
+from enum import IntEnum
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
@@ -20,14 +21,22 @@ ANNOTATION_SECTION = ".hbngannot"
 BLOCK_TABLE_SECTION = ".hbngbbt"
 INDEX_SECTION = ".hbngidx"
 INFO_SECTION = ".hbnginfo"
-FORMAT_VERSION = 1  # of the table, its index and the annotations, in .hbnginfo
+FORMAT_VERSION = 2  # of the table, its index and the annotations, in .hbnginfo
 INSTRUCTION_SIZE = 4
-HEADER_SIZE = 12  # of a block table entry, before its sends
+WORD_SIZE = 4
+HEADER_SIZE = 14  # of a block table entry, before its sends
 ENTRY_ALIGN = 4
 WAYPOINT_BIT = 0x8000  # in the instruction count: the block ends in a branch, call, return or isb
 INDEX_RECORD = struct.Struct("<II")  # block address, offset of its entry in the table
 
 GROUP_RE = re.compile(r"@(0|[1-9][0-9]*)")
+
+
+class AnnotationFormat(IntEnum):
+    """How an executable's annotations are written, in .hbnginfo."""
+
+    TEXT = 0
+    BINARY = 1
 
 
 class FramingError(Exception):
@@ -70,14 +79,16 @@ class Block:
 
 @dataclass(frozen=True)
 class Entry:
-    """A block's entry in the table: its address, its text's, its instructions, the index of the
-    instruction of each send (an stp's twice), and whether its last instruction is a waypoint."""
+    """A block's entry in the table: its address, its annotations', its instructions, the index of
+    the instruction of each send (an stp's twice), whether its last instruction is a waypoint, and
+    its number of annotation words (0 with text)."""
 
     address: int
     annotation: int
     count: int
     sends: tuple[int, ...]
     waypoint: bool = False
+    words: int = 0
 
     @property
     def end(self) -> int:
@@ -161,15 +172,15 @@ def block_table(data: bytes) -> list[Entry]:
 
 def table_entries(data: bytes) -> list[tuple[int, Entry]]:
     """Each entry with its offset in the table. An entry is 4-aligned: block and annotation
-    addresses (32 bits), the number of instructions with the waypoint bit and the number of sends
-    (16 bits), then each send's instruction index (16 bits)."""
+    addresses (32 bits), the number of instructions with the waypoint bit, the number of sends and
+    the number of annotation words (16 bits), then each send's instruction index (16 bits)."""
     entries: list[tuple[int, Entry]] = []
     pos = 0
     while pos < len(data):
         if len(data) - pos < HEADER_SIZE:
             msg = f"block table entry at {pos} truncated: an old table? rebuild"
             raise ValueError(msg)
-        address, annotation, raw_count, sends = struct.unpack_from("<IIHH", data, pos)
+        address, annotation, raw_count, sends, words = struct.unpack_from("<IIHHH", data, pos)
         count = raw_count & ~WAYPOINT_BIT
         end = pos + HEADER_SIZE + 2 * sends
         if not count or sends > 2 * count or end > len(data):
@@ -179,25 +190,35 @@ def table_entries(data: bytes) -> list[tuple[int, Entry]]:
         if any(index >= count for index in indices):
             msg = f"block table entry at {pos}: a send past the block's {count} instructions"
             raise ValueError(msg)
-        entries.append((pos, Entry(address, annotation, count, indices, bool(raw_count & WAYPOINT_BIT))))
+        waypoint = bool(raw_count & WAYPOINT_BIT)
+        entries.append((pos, Entry(address, annotation, count, indices, waypoint, words)))
         pos = (end + ENTRY_ALIGN - 1) & ~(ENTRY_ALIGN - 1)
     return entries
 
 
-def format_version(elf: ELFFile) -> None:
-    """Refuses an executable whose table is not in the format InSight reads."""
+def annotation_format(elf: ELFFile) -> AnnotationFormat:
+    """The executable's annotation format; refuses a table not in the format InSight reads."""
     info = elf.get_section_by_name(INFO_SECTION)
     if info is None:
         msg = f"no {INFO_SECTION}: an old table? rebuild (the link runs llvm-hbng-postlink)"
         raise ValueError(msg)
     data = info.data()
-    if len(data) != 2:
+    if len(data) < 2:
         msg = f"{INFO_SECTION} of {len(data)} bytes, not a 16-bit version"
         raise ValueError(msg)
-    (version,) = struct.unpack("<H", data)
+    (version,) = struct.unpack_from("<H", data)
     if version != FORMAT_VERSION:
         msg = f"table format version {version}, InSight reads version {FORMAT_VERSION}"
         raise ValueError(msg)
+    if len(data) != 4:
+        msg = f"{INFO_SECTION} of {len(data)} bytes, not a version and an annotation format"
+        raise ValueError(msg)
+    (code,) = struct.unpack_from("<H", data, 2)
+    try:
+        return AnnotationFormat(code)
+    except ValueError:
+        msg = f"annotation format {code}, neither text (0) nor binary (1)"
+        raise ValueError(msg) from None
 
 
 def table_issues(data: bytes, index: bytes | None) -> list[tuple[int, str]]:
@@ -232,9 +253,22 @@ def block_texts(table: list[Entry], annotations: bytes, base: int) -> list[tuple
         if not base <= entry.annotation < base + len(annotations):
             msg = f"annotations at {entry.annotation:#x}, outside {ANNOTATION_SECTION}"
             raise FramingError(msg, entry.address)
+        if entry.words:
+            msg = f"{entry.words} annotation words in a text build"
+            raise FramingError(msg, entry.address)
         chunk = annotations[entry.annotation - base : ends[entry.annotation] - base]
         texts.append((entry, chunk.decode("ascii")))
     return texts
+
+
+def block_words(entry: Entry, annotations: bytes, base: int) -> tuple[int, ...]:
+    """The entry's words, little-endian, from its annotation address on."""
+    start = entry.annotation - base
+    end = start + WORD_SIZE * entry.words
+    if start < 0 or end > len(annotations) or start % WORD_SIZE:
+        msg = f"{entry.words} words at {entry.annotation:#x}, not 4-aligned inside {ANNOTATION_SECTION}"
+        raise FramingError(msg, entry.address)
+    return struct.unpack_from(f"<{entry.words}I", annotations, start)
 
 
 def read_blocks(elf: ELFFile) -> list[Block]:
@@ -249,7 +283,9 @@ def annotation_texts(elf: ELFFile) -> dict[int, tuple[Entry, str]]:
     if table_section is None or annotation_section is None:
         msg = f"no {BLOCK_TABLE_SECTION} or {ANNOTATION_SECTION} section: not built with the HBNG compiler"
         raise ValueError(msg)
-    format_version(elf)
+    if annotation_format(elf) is not AnnotationFormat.TEXT:
+        msg = "binary annotations: not read yet"
+        raise ValueError(msg)
     table = block_table(table_section.data())
     texts = block_texts(table, annotation_section.data(), annotation_section["sh_addr"])
     return {entry.address: (entry, text) for entry, text in texts}

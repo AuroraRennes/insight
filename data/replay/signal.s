@@ -128,16 +128,19 @@ HBNG_handler_annot:
 	.ascii	"END\n"
 
 	// Per block: its address and annotations, its instructions (0x8000: the last one is a branch,
-	// call, return or isb), its sends and the index of each send's instruction
+	// call, return or isb), its sends, its words (0: text) and the index of each send's instruction
 	.section .hbngbbt,"a",@progbits
 	.word	main, HBNG_main_annot
-	.hword	36, 2, 8, 27
+	.hword	36, 2, 0, 8, 27
 	.p2align 2
 	.word	handler, HBNG_handler_annot
-	.hword	0x8000 + 8, 2, 1, 4
+	.hword	0x8000 + 8, 2, 0, 1, 4
 	.p2align 2
 
 	// Code with no entry: the start code and the signal restorer
 	.section .hbngskip,"",@progbits
 	.word	_start, .Lstart_end
 	.word	restorer, .Lrestorer_end
+
+	.section .hbngfmt,"",@progbits
+	.byte	0	// text annotations

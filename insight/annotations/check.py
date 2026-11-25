@@ -16,11 +16,12 @@ from insight.annotations.framing import (
     BLOCK_TABLE_SECTION,
     INDEX_SECTION,
     INSTRUCTION_SIZE,
+    AnnotationFormat,
     FramingError,
     OldFormatError,
+    annotation_format,
     block_table,
     block_texts,
-    format_version,
     read_block,
     table_issues,
 )
@@ -141,10 +142,12 @@ def check_elf(elf: ELFFile, *, against_r: bool = False) -> Report:
         msg = f"no {BLOCK_TABLE_SECTION} or {ANNOTATION_SECTION} section: not built with the HBNG compiler"
         raise ValueError(msg)
     try:
-        format_version(elf)
+        binary = annotation_format(elf) is AnnotationFormat.BINARY
         table = block_table(table_section.data())
     except ValueError as error:
         return Report(0, 0, 0, (Issue(table_section["sh_addr"], None, str(error)),), old_format=True)
+    if binary:
+        return Report(0, 0, 0, (Issue(table_section["sh_addr"], None, "binary annotations: not read yet"),))
     texts = block_texts(table, annotation_section.data(), annotation_section["sh_addr"])
     page: int | None = None  # looked up at the first block in the current format
 
