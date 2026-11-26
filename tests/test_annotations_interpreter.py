@@ -1,0 +1,111 @@
+import pytest
+
+from insight.annotations.framing import Entry, cut_forms
+from insight.annotations.interpreter import run_words
+from insight.annotations.words import WordError
+from insight.dsl.errors import AliasUndecidedError
+from insight.dsl.locations import Loc, Mem, Reg
+from insight.dsl.syntax import parse
+from insight.dsl.terms import Term
+from insight.dsl.transfer import Dep, Opaque, Transfer
+from tests.annotation_words import SP, SPT, Z, control, ld, reg, st, t, value, x
+
+
+def meaning(words: list[int], sends: int = 2) -> Transfer:
+    return run_words(words, sends)
+
+
+def same(words: list[int], text: str, sends: int = 2) -> None:
+    decoded = meaning(words, sends)
+    assert decoded.same_meaning(parse(text)), f"{decoded}\n!=\n{text}"
+
+
+# A block's forms
+# \________________
+
+
+def test_the_frame_of_init():
+    # stp x29, x30, [sp, #-16]!; mov x29, sp; ldp x29, x30, [sp], #16; mov x16, 0; str x29, [x16]
+    # (the send); ret, one instruction per form.
+    words = (
+        st(x(29), SP, 3, -16),
+        st(x(30), SP, 3, -8),
+        value("SP", SP, -16),
+        reg(x(29), SPT),
+        value("FP", SP),
+        ld(x(29), SP, 3),
+        ld(x(30), SP, 3, 8),
+        value("SP", SP, 16),
+        reg(x(16), Z),
+        value("FP", 0),
+    )
+    starts = ((0, 0), (1, 3), (2, 5), (3, 8), (4, 9), (5, 10))
+    texts = [
+        "M[<SP> - 16 .. +8] <- FP\nM[<SP> - 8 .. +8] <- LR\n<SP> <- <SP> - 16",
+        "FP <- SP\n<FP> <- <SP>",
+        "FP <- M[<SP> .. +8]\nLR <- M[<SP> + 8 .. +8]\n<SP> <- <SP> + 16",
+        "X16 <- 0",
+        "<FP> <- S0",
+        "",
+    ]
+    forms = cut_forms(Entry(0x1000, 0, 6, (4,), waypoint=True, words=10), words, starts)
+    assert [(first, count) for first, count, _ in forms] == [(k, 1) for k in range(6)]
+    for (_, _, form), text in zip(forms, texts, strict=True):
+        same(list(form), text, sends=1)
+
+
+def test_a_swap_through_a_temporary():
+    same([reg(t(0), x(0)), reg(x(0), x(1)), reg(x(1), t(0))], "X0 <- X1\nX1 <- X0")
+
+
+def test_a_chain_of_three_sources():
+    same([reg(x(0), x(1), x(2)), reg(x(0), x(0), x(3))], "X0 <- X1 | X2 | X3")
+
+
+def test_reads_see_earlier_writes():
+    same([st(x(1), 0, 3), ld(x(2), 0, 3)], "M[S0 .. +8] <- X1\nX2 <- X1")
+    same([reg(x(0), x(1)), st(x(0), 0, 2, 8)], "X0 <- X1\nM[S0 + 8 .. +4] <- X1")
+
+
+def test_or_in():
+    same([ld(x(0), 1, 0, 4, acc=1)], "X0 <- X0 | M[S1 + 4]")
+    s0 = Term.sym("S0")
+    stored: dict[Loc, Dep] = {Mem(s0 + i): Dep(frozenset({Mem(s0 + i), Reg(1)})) for i in range(2)}
+    assert meaning([st(x(1), 0, 1, acc=1)]).same_meaning(Transfer(stored))
+
+
+def test_value_words_run_last_over_the_same_sp():
+    same([st(x(0), SP, 3, -8), value("SP", SP, -16)], "M[<SP> - 8 .. +8] <- X0\n<SP> <- <SP> - 16")
+    # A word after a value word sees the new value.
+    same([value("SP", SP, -16), st(x(0), SP, 3)], "M[<SP> - 16 .. +8] <- X0\n<SP> <- <SP> - 16")
+
+
+# Control
+# \________
+
+
+def test_control_words():
+    assert meaning([control(0)]).opaque == (Opaque("svc"),)
+    assert meaning([reg(x(0), Z), control(1)]).opaque == (Opaque("unsupported"),)
+
+
+# Errors
+# \_______
+
+
+@pytest.mark.parametrize(
+    ("words", "message"),
+    [
+        ([reg(x(0), t(1))], "word 0: T1 read before it is written"),
+        ([ld(x(0), 2, 3)], "word 0: S2 in a block of 2 sends"),
+    ],
+)
+def test_run_errors(words, message):
+    with pytest.raises(WordError) as error:
+        meaning(words)
+    assert str(error.value) == message
+
+
+def test_undecided_aliasing():
+    with pytest.raises(AliasUndecidedError):
+        meaning([st(x(0), 0, 3), ld(x(1), 1, 3)])
