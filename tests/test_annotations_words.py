@@ -6,6 +6,7 @@ from insight.annotations.words import (
     Address,
     ControlWord,
     Field,
+    GroupWord,
     Index,
     MemoryWord,
     RegisterWord,
@@ -13,7 +14,27 @@ from insight.annotations.words import (
     WordError,
     decode,
 )
-from tests.annotation_words import SP, SPT, Z, control, ext, index, ld, lo12, mem, reg, st, t, v, value, x
+from tests.annotation_words import (
+    SP,
+    SPT,
+    VZ,
+    Z,
+    control,
+    ext,
+    group,
+    index,
+    lane,
+    ld,
+    lo12,
+    mem,
+    move,
+    reg,
+    st,
+    t,
+    v,
+    value,
+    x,
+)
 
 
 def test_typed_words():
@@ -47,6 +68,11 @@ def test_long_offsets():
     assert word.address.offset == -(1 << 26) + 0x10
 
 
+def test_a_widening_group():
+    [word] = decode([group(v(0), v(1), VZ, 3, 1), lane(8, 4, 0, log2gin=0)])
+    assert word == GroupWord(0, Field(0, t=False), Field(1, t=False), Field(31, t=True), 8, 2, 1, (8, 4, 0))
+
+
 @pytest.mark.parametrize(
     ("words", "message"),
     [
@@ -65,7 +91,13 @@ def test_long_offsets():
         ([ld(x(0), 0, 3), ext(3, 3)], "word 0: a LENGTH extension with size 3"),
         ([ld(x(0), 0, 3, 8), ext(2, 1)], "word 0: an OFFSET extension with a nonzero offset field"),
         ([ld(x(0), 0, 3), index(63)], "word 0: INDEX payload 0x3f00000: invalid"),
-        ([mem(5, v(0), 0, 4)], "word 0: V load words are not decoded yet"),
+        ([mem(5, v(0), 0, 5)], "word 0: V access of size 5"),
+        ([mem(5, v(0), 0, 4), lane(4)], "word 0: V bytes 4 to 19"),
+        ([mem(5, v(0), 0, 0), lane(0, 1)], "word 0: LANE payload 0x43800 on a V access: only the start byte"),
+        ([mem(5, t(4), 0, 0)], "word 0: register field VT4: only VT0-VT3 and VZ"),
+        ([move(VZ, v(0), 0, 0, 1)], "word 0: a write of VZ"),
+        ([move(v(0), v(1), 12, 0, 8)], "word 0: V bytes 12 to 19"),
+        ([group(v(0), v(1), v(2), 1, 2)], "word 0: groups of 4 bytes over 2"),
     ],
 )
 def test_layout_errors(words, message):

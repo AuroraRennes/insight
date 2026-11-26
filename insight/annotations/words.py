@@ -23,6 +23,9 @@ ADDRESS_EXTENSIONS = frozenset({INDEX, LO12, OFFSET, ALIGN})
 # Control operations (bits 27:24)
 SVC, ALARM = 0, 1
 
+# V register operations (bits 1:0)
+GROUP, MOVE, FROMX, TOX = range(4)
+
 # Value codes: sends, held values (reserved), the tracked SP and FP, nothing
 SENDS = 32
 HELD_END = 61
@@ -34,6 +37,9 @@ TEMPORARIES = 4
 
 SIZE_LENGTH = 7  # the size field when a LENGTH extension gives the length
 EXTEND_NONE, EXTEND_UXTW, EXTEND_SXTW = range(3)  # INDEX
+V_BYTES = 16
+V_LOG2_MAX = 4  # V accesses: 1 to 16 bytes
+LOG2_GIN_SAME = 7  # LANE: the source groups are as wide as the destination's
 
 
 class WordError(Exception):
@@ -63,8 +69,8 @@ def require_zero(raw: int, high: int, low: int, index: int) -> None:
 
 @dataclass(frozen=True)
 class Field:
-    """A 6-bit register field, a number and the T bit: X0-X30, Z (31); with T, T0-T3 and SP's tag
-    (31)."""
+    """A 6-bit register field, a number and the T bit. X: X0-X30, Z (31); with T, T0-T3 and SP's
+    tag (31). V: V0-V31; with T, VT0-VT3 and VZ (31)."""
 
     n: int
     t: bool
@@ -104,18 +110,24 @@ class RegisterWord:
 
 @dataclass(frozen=True)
 class MemoryWord:
-    """An X load, Xr <- [Xr |] M[address .. +size], or store, M[address .. +size] <- [M |] Xr."""
+    """An X load, Xr <- [Xr |] M[address .. +size], or store, M[address .. +size] <- [M |] Xr; a V
+    load or store, byte for byte from byte start of Vr."""
 
     index: int
-    kind: int  # LOAD, STORE
+    kind: int  # LOAD, STORE, VLOAD, VSTORE
     reg: Field
     acc: bool
     address: Address
     size: int  # bytes
+    start: int = 0
+
+    @property
+    def vector(self) -> bool:
+        return self.kind in {VLOAD, VSTORE}
 
     @property
     def load(self) -> bool:
-        return self.kind == LOAD
+        return self.kind in {LOAD, VLOAD}
 
 
 @dataclass(frozen=True)
@@ -135,7 +147,62 @@ class ControlWord:
     op: int
 
 
-DecodedWord = RegisterWord | MemoryWord | ValueWord | ControlWord
+@dataclass(frozen=True)
+class GroupWord:
+    """Vd[d_start ..] <- Va[a_start ..] | Vb[b_start ..] per group: length bytes of Vd in groups of
+    g, each the union of a group of g_in bytes of Va and of Vb; then, with clear, Vd's bytes above
+    the write cleared."""
+
+    index: int
+    d: Field
+    a: Field
+    b: Field
+    length: int
+    g: int
+    g_in: int
+    starts: tuple[int, int, int] = (0, 0, 0)  # of d, a and b
+    clear: bool = False
+
+
+@dataclass(frozen=True)
+class MoveWord:
+    """Vd[s : s+n] <- Va[t : t+n] byte for byte (a clear with Va = VZ); then, with clear, Vd's bytes
+    above the write cleared."""
+
+    index: int
+    d: Field
+    a: Field
+    s: int
+    t: int
+    n: int
+    clear: bool = False
+
+
+@dataclass(frozen=True)
+class FromXWord:
+    """Every byte of Vd[s : s+n] <- Xa | Xb."""
+
+    index: int
+    d: Field
+    a: Field
+    b: Field
+    s: int
+    n: int
+
+
+@dataclass(frozen=True)
+class ToXWord:
+    """Xd <- the union of Va[s : s+n] | Xb."""
+
+    index: int
+    d: Field
+    a: Field
+    b: Field
+    s: int
+    n: int
+
+
+DecodedWord = RegisterWord | MemoryWord | ValueWord | ControlWord | GroupWord | MoveWord | FromXWord | ToXWord
 
 
 # Decoding
@@ -199,8 +266,12 @@ def allowed_extensions(word: Raw) -> frozenset[int]:
     kind = word.kind
     if kind in {LOAD, STORE}:
         return ADDRESS_EXTENSIONS | {LENGTH}
+    if kind in {VLOAD, VSTORE}:
+        return ADDRESS_EXTENSIONS | {LENGTH, LANE}
     if kind == VALUE_OR_CONTROL and not bits(word.raw, 28, 28):  # a value word, not control
         return ADDRESS_EXTENSIONS
+    if kind == VECTOR and bits(word.raw, 1, 0) == GROUP:
+        return frozenset({LANE})
     return frozenset()
 
 
@@ -210,11 +281,10 @@ def decode_word(word: Raw) -> DecodedWord:
         require_zero(raw, 10, 0, index)
         d = x_field(raw, 28, 23, index, dst=True)
         return RegisterWord(index, d, x_field(raw, 22, 17, index), x_field(raw, 16, 11, index))
-    if kind in {LOAD, STORE}:
+    if kind in {LOAD, STORE, VLOAD, VSTORE}:
         return decode_memory(word)
-    if kind != VALUE_OR_CONTROL:
-        msg = f"{word.name()} words are not decoded yet"
-        raise WordError(msg, index)
+    if kind == VECTOR:
+        return decode_vector(word)
     if bits(raw, 28, 28):
         op = bits(raw, 27, 24)
         require_zero(raw, 23, 0, index)
@@ -236,6 +306,18 @@ def x_field(raw: int, high: int, low: int, index: int, *, dst: bool = False) -> 
         raise WordError(msg, index)
     if dst and f == Field(ZERO, t=False):
         msg = "a write of Z"
+        raise WordError(msg, index)
+    return f
+
+
+def v_field(raw: int, high: int, low: int, index: int, *, dst: bool = False) -> Field:
+    value = bits(raw, high, low)
+    f = Field(value >> 1, bool(value & 1))
+    if f.t and TEMPORARIES <= f.n < ZERO:
+        msg = f"register field VT{f.n}: only VT0-VT{TEMPORARIES - 1} and VZ"
+        raise WordError(msg, index)
+    if dst and f == Field(ZERO, t=True):
+        msg = "a write of VZ"
         raise WordError(msg, index)
     return f
 
@@ -288,11 +370,23 @@ def decode_index(payload: int, index: int) -> Index:
 
 def decode_memory(word: Raw) -> MemoryWord:
     raw, index, kind = word.raw, word.index, word.kind
-    reg = x_field(raw, 28, 23, index, dst=kind == LOAD)
-    return MemoryWord(index, kind, reg, bool(bits(raw, 22, 22)), decode_address(word), access_size(word))
+    vector = kind in {VLOAD, VSTORE}
+    field_of = v_field if vector else x_field
+    reg = field_of(raw, 28, 23, index, dst=kind in {LOAD, VLOAD})
+    n = access_size(word, vector=vector)
+    start = 0
+    if (lane := word.payload(LANE)) is not None:
+        # Only the start byte means something on an access.
+        start = bits(lane, 25, 22)
+        if bits(lane, 21, 14) or bits(lane, 13, 11) != LOG2_GIN_SAME or bits(lane, 10, 0):
+            msg = f"LANE payload {lane:#x} on a V access: only the start byte"
+            raise WordError(msg, index)
+    if vector:
+        check_bytes(start, n, index)
+    return MemoryWord(index, kind, reg, bool(bits(raw, 22, 22)), decode_address(word), n, start)
 
 
-def access_size(word: Raw) -> int:
+def access_size(word: Raw, *, vector: bool) -> int:
     """The bytes a memory word accesses: 2^size, or a LENGTH extension's n with size 7."""
     size, length = bits(word.raw, 15, 13), word.payload(LENGTH)
     if size == SIZE_LENGTH:
@@ -303,4 +397,60 @@ def access_size(word: Raw) -> int:
     if length is not None:
         msg = f"a LENGTH extension with size {size}"
         raise WordError(msg, word.index)
+    if vector and size > V_LOG2_MAX:
+        msg = f"V access of size {size}"
+        raise WordError(msg, word.index)
     return 1 << size
+
+
+def decode_vector(word: Raw) -> DecodedWord:
+    raw, index = word.raw, word.index
+    op = bits(raw, 1, 0)
+    if op == GROUP:
+        return decode_group(word)
+    if op == MOVE:
+        require_zero(raw, 3, 2, index)
+        s, t, n = bits(raw, 16, 13), bits(raw, 12, 9), bits(raw, 8, 5) + 1
+        check_bytes(s, n, index)
+        check_bytes(t, n, index)
+        d, a = v_field(raw, 28, 23, index, dst=True), v_field(raw, 22, 17, index)
+        return MoveWord(index, d, a, s, t, n, clear=bool(bits(raw, 4, 4)))
+    require_zero(raw, 2, 2, index)
+    s, n = bits(raw, 10, 7), bits(raw, 6, 3) + 1
+    check_bytes(s, n, index)
+    b = x_field(raw, 16, 11, index)
+    if op == FROMX:
+        return FromXWord(index, v_field(raw, 28, 23, index, dst=True), x_field(raw, 22, 17, index), b, s, n)
+    return ToXWord(index, x_field(raw, 28, 23, index, dst=True), v_field(raw, 22, 17, index), b, s, n)
+
+
+def decode_group(word: Raw) -> GroupWord:
+    raw, index = word.raw, word.index
+    require_zero(raw, 3, 2, index)
+    log2_len, log2_g = bits(raw, 10, 8), bits(raw, 7, 5)
+    # Without a LANE extension: from byte 0 of each register, source groups of g bytes.
+    starts = (0, 0, 0)
+    log2_gin = log2_g
+    if (lane := word.payload(LANE)) is not None:
+        if bits(lane, 10, 0):
+            msg = f"LANE payload {lane:#x}: reserved bits set"
+            raise WordError(msg, index)
+        starts = (bits(lane, 25, 22), bits(lane, 21, 18), bits(lane, 17, 14))
+        gin = bits(lane, 13, 11)
+        log2_gin = log2_g if gin == LOG2_GIN_SAME else gin
+    length, g, g_in = 1 << log2_len, 1 << log2_g, 1 << log2_gin
+    if g > length:
+        msg = f"groups of {g} bytes over {length}"
+        raise WordError(msg, index)
+    # Vd takes length bytes; each source a group of g_in bytes for each of Vd's groups.
+    check_bytes(starts[0], length, index)
+    for start in starts[1:]:
+        check_bytes(start, length // g * g_in, index)
+    d, a, b = v_field(raw, 28, 23, index, dst=True), v_field(raw, 22, 17, index), v_field(raw, 16, 11, index)
+    return GroupWord(index, d, a, b, length, g, g_in, starts, clear=bool(bits(raw, 4, 4)))
+
+
+def check_bytes(start: int, n: int, index: int) -> None:
+    if start + n > V_BYTES:
+        msg = f"V bytes {start} to {start + n - 1}"
+        raise WordError(msg, index)

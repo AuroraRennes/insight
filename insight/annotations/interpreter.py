@@ -12,15 +12,20 @@ from insight.annotations.words import (
     EXTEND_NONE,
     EXTEND_UXTW,
     SENDS,
+    V_BYTES,
     ZERO,
     ControlWord,
+    FromXWord,
+    GroupWord,
     MemoryWord,
+    MoveWord,
     RegisterWord,
+    ToXWord,
     ValueWord,
     WordError,
     decode,
 )
-from insight.dsl.locations import Mem, Reg
+from insight.dsl.locations import Mem, Reg, VByte
 from insight.dsl.terms import Term
 from insight.dsl.transfer import ENTRY_SYMS, Dep, Opaque, Transfer, same_byte
 
@@ -50,6 +55,8 @@ class State:
     sends: int
     regs: dict[Reg, frozenset[Loc]] = field(default_factory=dict)
     temps: dict[int, frozenset[Loc]] = field(default_factory=dict)
+    vbytes: dict[VByte, frozenset[Loc]] = field(default_factory=dict)
+    vtemps: dict[tuple[int, int], frozenset[Loc]] = field(default_factory=dict)
     memory: dict[Mem, frozenset[Loc]] = field(default_factory=dict)
     values: dict[ValueReg, Term] = field(
         default_factory=lambda: {reg: Term(((sym, 1),), 0) for reg, sym in ENTRY_SYMS.items()}
@@ -75,6 +82,25 @@ class State:
             self.temps[f.n] = srcs
         else:
             self.regs[Reg(f.n)] = srcs
+
+    # V registers, a tag per byte
+
+    def read_v(self, f: Field, byte: int, index: int) -> frozenset[Loc]:
+        if not f.t:
+            loc = VByte(f.n, byte)
+            return self.vbytes.get(loc, frozenset({loc}))
+        if f.n == ZERO:  # VZ
+            return frozenset()
+        if (f.n, byte) not in self.vtemps:
+            msg = f"VT{f.n}[{byte}] read before it is written"
+            raise WordError(msg, index)
+        return self.vtemps[f.n, byte]
+
+    def write_v(self, f: Field, byte: int, srcs: frozenset[Loc]) -> None:
+        if f.t:
+            self.vtemps[f.n, byte] = srcs
+        else:
+            self.vbytes[VByte(f.n, byte)] = srcs
 
     # Memory, a tag per byte
 
@@ -124,7 +150,7 @@ class State:
     def transfer(self) -> Transfer:
         """The form's meaning; the temporaries are dropped."""
         tags: dict[Loc, Dep] = {}
-        for locs in (self.regs, self.memory):
+        for locs in (self.regs, self.vbytes, self.memory):
             for loc, srcs in locs.items():
                 tags[loc] = Dep(srcs)
         return Transfer(tags, dict(self.values), tuple(self.opaque)).normalized()
@@ -143,13 +169,21 @@ def run_word(state: State, word: DecodedWord) -> None:
         case RegisterWord(d=d, a=a, b=b):
             # Both sources are read before Xd is written.
             state.write_x(d, state.read_x(a, index) | state.read_x(b, index))
-        case MemoryWord():
+        case MemoryWord(vector=False):
             run_memory(state, word)
+        case MemoryWord():
+            run_vmemory(state, word)
         case ValueWord(dst=dst, address=address):
             state.values[dst] = state.address(address, index)
         case ControlWord(op=op):
             # An alarm's reason is not in the word; it comes back from the instruction offline.
             state.opaque.append(Opaque("unsupported") if op == ALARM else Opaque("svc"))
+        case GroupWord():
+            run_group(state, word)
+        case MoveWord():
+            run_move(state, word)
+        case FromXWord() | ToXWord():
+            run_between(state, word)
 
 
 def run_memory(state: State, word: MemoryWord) -> None:
@@ -163,3 +197,61 @@ def run_memory(state: State, word: MemoryWord) -> None:
     value = state.read_x(word.reg, word.index)
     for i in range(word.size):
         state.write_mem(addr + i, value | state.read_mem(addr + i) if word.acc else value)
+
+
+def run_vmemory(state: State, word: MemoryWord) -> None:
+    """A V load or store, byte i of memory with byte start + i of the register."""
+    addr, index, start = state.address(word.address, word.index), word.index, word.start
+    if word.load:
+        loaded = [
+            state.read_mem(addr + i) | (state.read_v(word.reg, start + i, index) if word.acc else frozenset())
+            for i in range(word.size)
+        ]
+        for i, srcs in enumerate(loaded):
+            state.write_v(word.reg, start + i, srcs)
+        return
+    stored = [state.read_v(word.reg, start + i, index) for i in range(word.size)]
+    for i, srcs in enumerate(stored):
+        state.write_mem(addr + i, srcs | state.read_mem(addr + i) if word.acc else srcs)
+
+
+def run_group(state: State, word: GroupWord) -> None:
+    """Group j of Vd (g bytes) takes the union of group j of Va and of Vb (g_in bytes each): g_in
+    below g widens. Every source byte is read before Vd is written."""
+    d_start, a_start, b_start = word.starts
+    g, g_in, index = word.g, word.g_in, word.index
+    writes: list[tuple[int, frozenset[Loc]]] = []
+    for j in range(word.length // g):
+        srcs = union(
+            state.read_v(word.a, a_start + j * g_in + i, index)
+            | state.read_v(word.b, b_start + j * g_in + i, index)
+            for i in range(g_in)
+        )
+        writes += [(d_start + j * g + i, srcs) for i in range(g)]
+    if word.clear:
+        writes += [(byte, frozenset()) for byte in range(d_start + word.length, V_BYTES)]
+    for byte, srcs in writes:
+        state.write_v(word.d, byte, srcs)
+
+
+def run_move(state: State, word: MoveWord) -> None:
+    """Byte for byte, every source byte read before Vd is written (the ranges may overlap)."""
+    moved = [state.read_v(word.a, word.t + i, word.index) for i in range(word.n)]
+    for i, srcs in enumerate(moved):
+        state.write_v(word.d, word.s + i, srcs)
+    if word.clear:
+        for byte in range(word.s + word.n, V_BYTES):
+            state.write_v(word.d, byte, frozenset())
+
+
+def run_between(state: State, word: FromXWord | ToXWord) -> None:
+    """Between X and V: every byte of Vd[s : s+n] <- Xa | Xb, or Xd <- the union of Va[s : s+n] | Xb."""
+    index, span = word.index, range(word.s, word.s + word.n)
+    if isinstance(word, FromXWord):
+        srcs = state.read_x(word.a, index) | state.read_x(word.b, index)
+        for byte in span:
+            state.write_v(word.d, byte, srcs)
+        return
+    state.write_x(
+        word.d, union(state.read_v(word.a, byte, index) for byte in span) | state.read_x(word.b, index)
+    )

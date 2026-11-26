@@ -8,7 +8,31 @@ from insight.dsl.locations import Loc, Mem, Reg
 from insight.dsl.syntax import parse
 from insight.dsl.terms import Term
 from insight.dsl.transfer import Dep, Opaque, Transfer
-from tests.annotation_words import NONE, SP, SPT, Z, control, ext, index, ld, lo12, reg, st, t, value, x
+from tests.annotation_words import (
+    NONE,
+    SP,
+    SPT,
+    VZ,
+    Z,
+    control,
+    ext,
+    fromx,
+    group,
+    index,
+    lane,
+    ld,
+    lo12,
+    mem,
+    move,
+    reg,
+    st,
+    t,
+    tox,
+    v,
+    value,
+    vt,
+    x,
+)
 
 
 def meaning(words: list[int], sends: int = 2) -> Transfer:
@@ -107,6 +131,33 @@ def test_align_and_length():
     same([st(x(1), 0, 7), ext(3, 3)], "M[S0 .. +3] <- X1")
 
 
+# V registers
+# \____________
+
+
+def test_v_loads_and_stores_byte_for_byte():
+    same([mem(5, v(0), 0, 2), lane(4)], "V0[4:7] <- M[S0 .. +4] per 1")
+    same([mem(6, v(1), SP, 1, 16)], "M[<SP> + 16 .. +2] <- V1[0:1] per 1")
+    same([mem(5, v(2), 0, 7), ext(3, 3)], "V2[0:2] <- M[S0 .. +3] per 1")
+
+
+def test_v_register_operations():
+    same([group(v(0), v(1), v(2), 3, 2, clear=1)], "V0[0:7] <- V1[0:7] | V2[0:7] per 4\nV0[8:15] <- 0")
+    same([group(v(0), v(1), VZ, 3, 1), lane(0, log2gin=0)], "V0[0:7] <- V1[0:3] per 1:2")
+    same([group(v(0), v(1), VZ, 2, 0), lane(8, 4)], "V0[8:11] <- V1[4:7] per 1")
+    same([move(v(0), v(1), 2, 8, 2)], "V0[2:3] <- V1[8:9] per 1")
+    same([move(v(3), VZ, 0, 0, 16)], "V3[0:15] <- 0")
+    same([fromx(v(0), x(1), x(2), 0, 4)], "V0[0:3] <- X1 | X2")
+    same([tox(x(0), v(1), x(2), 0, 8)], "X0 <- V1[0:7] | X2")
+
+
+def test_v_temporaries():
+    same(
+        [move(vt(0), v(0), 0, 0, 16), move(v(0), v(1), 0, 0, 16), move(v(1), vt(0), 0, 0, 16)],
+        "V0[0:15] <- V1[0:15] per 1\nV1[0:15] <- V0[0:15] per 1",
+    )
+
+
 # Control
 # \________
 
@@ -124,6 +175,7 @@ def test_control_words():
     ("words", "message"),
     [
         ([reg(x(0), t(1))], "word 0: T1 read before it is written"),
+        ([move(v(0), vt(2), 0, 3, 1)], "word 0: VT2[3] read before it is written"),
         ([ld(x(0), 2, 3)], "word 0: S2 in a block of 2 sends"),
         ([ld(x(0), 0, 3), index(3)], "word 0: S3 in a block of 2 sends"),
     ],
