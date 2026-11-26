@@ -9,6 +9,8 @@ from insight.annotations.words import (
     ALARM,
     CODE_FP,
     CODE_SP,
+    EXTEND_NONE,
+    EXTEND_UXTW,
     SENDS,
     ZERO,
     ControlWord,
@@ -25,7 +27,7 @@ from insight.dsl.transfer import ENTRY_SYMS, Dep, Opaque, Transfer, same_byte
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from insight.annotations.words import Address, DecodedWord, Field
+    from insight.annotations.words import Address, DecodedWord, Field, Index
     from insight.dsl.locations import Loc
     from insight.dsl.transfer import ValueReg
 
@@ -105,7 +107,19 @@ class State:
         return Term.of(0)  # nothing: the term is its offset
 
     def address(self, address: Address, index: int) -> Term:
-        return self.value(address.base, index) + address.offset
+        term = self.value(address.base, index) + address.offset + address.lo12
+        for each in address.indexes:
+            term += self.index_term(each, index)
+        # The whole term with its low align bits cleared.
+        return term & -(1 << address.align) if address.align else term
+
+    def index_term(self, each: Index, index: int) -> Term:
+        value = self.value(each.code, index)
+        if each.extend == EXTEND_NONE:
+            term = value * (1 << each.shift)
+        else:
+            term = value.ext("uxtw" if each.extend == EXTEND_UXTW else "sxtw", each.shift)
+        return -term if each.negate else term
 
     def transfer(self) -> Transfer:
         """The form's meaning; the temporaries are dropped."""

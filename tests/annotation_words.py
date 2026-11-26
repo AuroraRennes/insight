@@ -11,7 +11,7 @@ def t(n: int) -> int:
 
 Z, SPT = x(31), t(31)
 v = x
-SP = 61
+SP, NONE = 61, 63
 
 
 def reg(d: int, a: int, b: int = Z) -> int:
@@ -44,3 +44,7 @@ def ext(sub: int, payload: int) -> int:
 
 def index(code: int, extend: int = 0, shift: int = 0, neg: int = 0) -> int:
     return ext(0, code << 20 | extend << 18 | shift << 15 | neg << 14)
+
+
+def lo12(field: int, log2scale: int = 0) -> int:
+    return ext(1, log2scale << 22 | field << 10)

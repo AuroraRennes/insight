@@ -8,7 +8,7 @@ from insight.dsl.locations import Loc, Mem, Reg
 from insight.dsl.syntax import parse
 from insight.dsl.terms import Term
 from insight.dsl.transfer import Dep, Opaque, Transfer
-from tests.annotation_words import SP, SPT, Z, control, ld, reg, st, t, value, x
+from tests.annotation_words import NONE, SP, SPT, Z, control, ext, index, ld, lo12, reg, st, t, value, x
 
 
 def meaning(words: list[int], sends: int = 2) -> Transfer:
@@ -80,6 +80,33 @@ def test_value_words_run_last_over_the_same_sp():
     same([value("SP", SP, -16), st(x(0), SP, 3)], "M[<SP> - 16 .. +8] <- X0\n<SP> <- <SP> - 16")
 
 
+# Addresses
+# \__________
+
+
+def test_index_terms():
+    same([ld(x(0), 0, 3), index(1, extend=1, shift=3)], "X0 <- M[S0 + ext(S1, uxtw, 3) .. +8]")
+    same([ld(x(0), 0, 3), index(1, shift=2, neg=1)], "X0 <- M[S0 - 4*S1 .. +8]")
+    same([ld(x(0), NONE, 3), index(0, extend=2), index(1)], "X0 <- M[ext(S0, sxtw, 0) + S1 .. +8]")
+    same([value("SP", SP), index(0, neg=1)], "<SP> <- <SP> - S0")
+
+
+def test_lo12_is_the_linked_field_scaled():
+    same([ld(x(0), 0, 3), lo12(0x123)], "X0 <- M[S0 + 0x123 .. +8]")
+    same([ld(x(0), 0, 3), lo12(5, log2scale=3)], "X0 <- M[S0 + 40 .. +8]")
+
+
+def test_offsets():
+    same([ld(x(0), 0, 3, -4096)], "X0 <- M[S0 - 4096 .. +8]")
+    same([ld(x(0), 0, 3), ext(2, (-5000) & 0x3FFFFFF)], "X0 <- M[S0 - 5000 .. +8]")
+    same([ld(x(0), NONE, 3), ext(2, 1), ext(2, 0x10)], "X0 <- M[67108880 .. +8]")
+
+
+def test_align_and_length():
+    same([value("SP", 0), ext(5, 6)], "<SP> <- (S0 & -64)")
+    same([st(x(1), 0, 7), ext(3, 3)], "M[S0 .. +3] <- X1")
+
+
 # Control
 # \________
 
@@ -98,6 +125,7 @@ def test_control_words():
     [
         ([reg(x(0), t(1))], "word 0: T1 read before it is written"),
         ([ld(x(0), 2, 3)], "word 0: S2 in a block of 2 sends"),
+        ([ld(x(0), 0, 3), index(3)], "word 0: S3 in a block of 2 sends"),
     ],
 )
 def test_run_errors(words, message):

@@ -17,6 +17,8 @@ KIND_NAMES = ("register", "load", "store", "value", "vector", "V load", "V store
 # Extension sub-kinds (bits 28:26)
 INDEX, LO12, OFFSET, LENGTH, LANE, ALIGN = range(6)
 EXTENSION_NAMES = ("INDEX", "LO12", "OFFSET", "LENGTH", "LANE", "ALIGN", "6", "7")
+REPEATABLE = frozenset({INDEX, OFFSET})
+ADDRESS_EXTENSIONS = frozenset({INDEX, LO12, OFFSET, ALIGN})
 
 # Control operations (bits 27:24)
 SVC, ALARM = 0, 1
@@ -31,6 +33,7 @@ ZERO = 31
 TEMPORARIES = 4
 
 SIZE_LENGTH = 7  # the size field when a LENGTH extension gives the length
+EXTEND_NONE, EXTEND_UXTW, EXTEND_SXTW = range(3)  # INDEX
 
 
 class WordError(Exception):
@@ -68,11 +71,25 @@ class Field:
 
 
 @dataclass(frozen=True)
+class Index:
+    """± extend(v) << shift, v a value code."""
+
+    code: int
+    extend: int  # EXTEND_NONE, EXTEND_UXTW, EXTEND_SXTW
+    shift: int
+    negate: bool
+
+
+@dataclass(frozen=True)
 class Address:
-    """base + offset: the term of a memory or value word. base is a value code."""
+    """base + offset + index terms + LO12, with its low align bits cleared: the term of a memory
+    or value word. base is a value code; lo12 is the field the linker wrote, already scaled."""
 
     base: int
     offset: int
+    indexes: tuple[Index, ...] = ()
+    lo12: int = 0
+    align: int = 0
 
 
 @dataclass(frozen=True)
@@ -138,6 +155,8 @@ class Raw:
         return self.raw >> 29
 
     def name(self) -> str:
+        if self.kind == VALUE_OR_CONTROL and bits(self.raw, 28, 28):
+            return "control"
         return KIND_NAMES[self.kind]
 
     def payloads(self, sub: int) -> list[int]:
@@ -168,11 +187,20 @@ def group_words(words: Sequence[int]) -> list[Raw]:
         if sub not in allowed_extensions(owner):
             msg = f"a {EXTENSION_NAMES[sub]} extension after a {owner.name()} word"
             raise WordError(msg, index)
+        # Each sub-kind at most once, but INDEX terms add up and OFFSET words shift in more bits.
+        if sub not in REPEATABLE and sub in owner.extensions:
+            msg = f"a second {EXTENSION_NAMES[sub]} extension"
+            raise WordError(msg, index)
         owner.extensions.setdefault(sub, []).append(payload)
     return grouped
 
 
-def allowed_extensions(word: Raw) -> frozenset[int]:  # noqa: ARG001 (none decoded yet)
+def allowed_extensions(word: Raw) -> frozenset[int]:
+    kind = word.kind
+    if kind in {LOAD, STORE}:
+        return ADDRESS_EXTENSIONS | {LENGTH}
+    if kind == VALUE_OR_CONTROL and not bits(word.raw, 28, 28):  # a value word, not control
+        return ADDRESS_EXTENSIONS
     return frozenset()
 
 
@@ -222,7 +250,40 @@ def value_code(code: int, index: int) -> int:
 
 def decode_address(word: Raw) -> Address:
     raw, index = word.raw, word.index
-    return Address(value_code(bits(raw, 21, 16), index), signed(bits(raw, 12, 0), 13))
+    offset = signed(bits(raw, 12, 0), 13)
+    offsets = word.payloads(OFFSET)
+    if offsets:
+        # A long offset replaces the 13-bit field: the first word signed, each next one shifting
+        # in 26 more bits.
+        if offset:
+            msg = "an OFFSET extension with a nonzero offset field"
+            raise WordError(msg, index)
+        offset = signed(offsets[0], 26)
+        for more in offsets[1:]:
+            offset = offset << 26 | more
+    indexes = tuple(decode_index(payload, index) for payload in word.payloads(INDEX))
+    lo12 = 0
+    if (payload := word.payload(LO12)) is not None:
+        # The linker writes a symbol's low 12 bits at 21:10, scaled down for the GOT form.
+        if bits(payload, 25, 25) or bits(payload, 9, 0):
+            msg = f"LO12 payload {payload:#x}: reserved bits set"
+            raise WordError(msg, index)
+        lo12 = bits(payload, 21, 10) << bits(payload, 24, 22)
+    align = 0
+    if (payload := word.payload(ALIGN)) is not None:
+        if bits(payload, 25, 6):
+            msg = f"ALIGN payload {payload:#x}: reserved bits set"
+            raise WordError(msg, index)
+        align = bits(payload, 5, 0)
+    return Address(value_code(bits(raw, 21, 16), index), offset, indexes, lo12, align)
+
+
+def decode_index(payload: int, index: int) -> Index:
+    code, extend = bits(payload, 25, 20), bits(payload, 19, 18)
+    if bits(payload, 13, 0) or extend > EXTEND_SXTW or code == CODE_NONE:
+        msg = f"INDEX payload {payload:#x}: invalid"
+        raise WordError(msg, index)
+    return Index(value_code(code, index), extend, bits(payload, 17, 15), bool(bits(payload, 14, 14)))
 
 
 def decode_memory(word: Raw) -> MemoryWord:
@@ -232,9 +293,14 @@ def decode_memory(word: Raw) -> MemoryWord:
 
 
 def access_size(word: Raw) -> int:
-    """The bytes a memory word accesses: 2^size."""
-    size = bits(word.raw, 15, 13)
+    """The bytes a memory word accesses: 2^size, or a LENGTH extension's n with size 7."""
+    size, length = bits(word.raw, 15, 13), word.payload(LENGTH)
     if size == SIZE_LENGTH:
-        msg = "size 7: a length in an extension, not decoded yet"
+        if not length:
+            msg = "size 7 without a LENGTH extension, or a length of 0"
+            raise WordError(msg, word.index)
+        return length
+    if length is not None:
+        msg = f"a LENGTH extension with size {size}"
         raise WordError(msg, word.index)
     return 1 << size

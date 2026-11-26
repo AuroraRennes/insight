@@ -6,13 +6,14 @@ from insight.annotations.words import (
     Address,
     ControlWord,
     Field,
+    Index,
     MemoryWord,
     RegisterWord,
     ValueWord,
     WordError,
     decode,
 )
-from tests.annotation_words import SP, SPT, Z, control, ext, index, ld, mem, reg, st, t, v, value, x
+from tests.annotation_words import SP, SPT, Z, control, ext, index, ld, lo12, mem, reg, st, t, v, value, x
 
 
 def test_typed_words():
@@ -30,18 +31,40 @@ def test_memory_words():
     ]
 
 
+def test_extension_words_belong_to_the_word_before():
+    words = [st(x(1), 0, 7), ext(3, 3), ld(t(0), 1, 3, 0), index(0, extend=2, shift=3, neg=1), lo12(5, 3)]
+    assert decode(words) == [
+        MemoryWord(0, STORE, Field(1, t=False), False, Address(0, 0), 3),
+        MemoryWord(
+            2, LOAD, Field(0, t=True), False, Address(1, 0, (Index(0, 2, 3, negate=True),), lo12=40), 8
+        ),
+    ]
+
+
+def test_long_offsets():
+    [word] = decode([ld(x(0), 0, 3), ext(2, (-1) & 0x3FFFFFF), ext(2, 0x10)])
+    assert isinstance(word, MemoryWord)
+    assert word.address.offset == -(1 << 26) + 0x10
+
+
 @pytest.mark.parametrize(
     ("words", "message"),
     [
         ([index(0)], "word 0: an extension word with no word before it"),
         ([reg(x(0), x(1)), index(0)], "word 1: a INDEX extension after a register word"),
+        ([control(0), index(0)], "word 1: a INDEX extension after a control word"),
+        ([ld(x(0), 0, 3), ext(4, 0)], "word 1: a LANE extension after a load word"),
+        ([ld(x(0), 0, 3), lo12(1), lo12(2)], "word 2: a second LO12 extension"),
         ([ld(x(0), 0, 3), ext(6, 0)], "word 1: a 6 extension after a load word"),
         ([reg(t(5), x(0))], "word 0: register field T5: only T0-T3 and SP's tag"),
         ([reg(Z, x(0))], "word 0: a write of Z"),
         ([reg(x(0), x(1)) | 1], "word 0: 0x0005f001: bits 10:0 are not 0"),
         ([control(2)], "word 0: control operation 2 is reserved"),
         ([ld(x(0), 32, 3)], "word 0: value code 32: held values are reserved"),
-        ([ld(x(0), 0, 7)], "word 0: size 7: a length in an extension, not decoded yet"),
+        ([ld(x(0), 0, 7)], "word 0: size 7 without a LENGTH extension, or a length of 0"),
+        ([ld(x(0), 0, 3), ext(3, 3)], "word 0: a LENGTH extension with size 3"),
+        ([ld(x(0), 0, 3, 8), ext(2, 1)], "word 0: an OFFSET extension with a nonzero offset field"),
+        ([ld(x(0), 0, 3), index(63)], "word 0: INDEX payload 0x3f00000: invalid"),
         ([mem(5, v(0), 0, 4)], "word 0: V load words are not decoded yet"),
     ],
 )
