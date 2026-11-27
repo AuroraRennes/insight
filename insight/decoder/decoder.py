@@ -64,6 +64,34 @@ class Decoder:
     def decode_packet(self) -> Packet: ...
 
 
+# From ARM ETM Specification (v4.0 to v4.6): the header bytes of each packet, first to last
+ETM_HEADERS: tuple[tuple[int, int, str], ...] = (
+    (0b00000000, 0b00000000, "decode_extension_packet"),
+    (0b00000001, 0b00000001, "decode_trace_info_packet"),
+    (0b00000010, 0b00000011, "decode_timestamp_packet"),
+    (0b00000100, 0b00000100, "decode_trace_on_packet"),
+    (0b00000110, 0b00000110, "decode_exception_packet"),
+    (0b00000111, 0b00000111, "decode_exception_return_packet"),
+    (0b00001000, 0b00001000, "decode_resynchronization_packet"),
+    (0b10000000, 0b10000001, "decode_context_packet"),
+    (0b10000101, 0b10000101, "decode_address_long_64_is0_with_context_packet"),
+    (0b10010000, 0b10010011, "decode_address_exact_match_packet"),
+    (0b10010101, 0b10010101, "decode_address_short_is0_packet"),
+    (0b10011101, 0b10011101, "decode_address_long_64_is0_packet"),
+    (0b11000000, 0b11010100, "decode_atom_f6_packet"),
+    (0b11010101, 0b11010111, "decode_atom_f5_packet"),
+    (0b11011000, 0b11011011, "decode_atom_f2_packet"),
+    (0b11011100, 0b11011111, "decode_atom_f4_packet"),
+    (0b11100000, 0b11110100, "decode_atom_f6_packet"),
+    (0b11110101, 0b11110101, "decode_atom_f5_packet"),
+    (0b11110110, 0b11110111, "decode_atom_f1_packet"),
+    (0b11111000, 0b11111111, "decode_atom_f3_packet"),
+)
+ETM_HANDLERS: dict[int, str] = {
+    header: name for first, last, name in ETM_HEADERS for header in range(first, last + 1)
+}
+
+
 class ETMDecoder(Decoder):
     # From ETM Specification, v4.0 to v4.6, table 6-12
     EXCEPTION_CODES: ClassVar[dict[int, str]] = {
@@ -149,86 +177,13 @@ class ETMDecoder(Decoder):
     # Main decoding method
     # \______________________
 
-    def decode_packet(self) -> Packet:  # noqa: C901, PLR0911, PLR0912
-        # ruff disabled for this one, it is just a switch case......
+    def decode_packet(self) -> Packet:
         header: int = self.trace_data[self.trace_offset]
-
-        # From ARM ETM Specification (v4.0 to 4.6)
-
-        # Extension packet header: 0b00000000
-        if header == 0b00000000:
-            return self.decode_extension_packet()
-
-        # Trace Info packet header: 0b00000001
-        if header == 0b00000001:
-            return self.decode_trace_info_packet()
-
-        # Timestamp packet header: 0b0000001X
-        if header == 0b00000010 | 0b00000011:
-            return self.decode_timestamp_packet()
-
-        # Trace On packet header: 0b00000100
-        if header == 0b00000100:
-            return self.decode_trace_on_packet()
-
-        # Exception packet header: 0b00000110
-        if header == 0b00000110:
-            return self.decode_exception_packet()
-
-        # Exception return packet header: 0b00000111
-        if header == 0b00000111:
-            return self.decode_exception_return_packet()
-
-        # Resynchronization packet header: 0b00001000
-        if header == 0b00001000:
-            return self.decode_resynchronization_packet()
-
-        # Context packet header: 0b1000000X
-        if header >> 1 == 0b1000000:
-            return self.decode_context_packet()
-
-        # 64-bit IS0 long address and context packet header: 0b10000101
-        if header == 0b10000101:
-            return self.decode_address_long_64_is0_with_context_packet()
-
-        if header >> 2 == 0b100100:
-            return self.decode_address_exact_match_packet()
-
-        # IS0 short address packet header: 0b10010101
-        if header == 0b10010101:
-            return self.decode_address_short_is0_packet()
-
-        # 64-bit IS0 long address packet header: 0b10011101
-        if header == 0b10011101:
-            return self.decode_address_long_64_is0_packet()
-
-        # Atom F6 packet: from 0b11000000 to 0b11010100
-        if ((header >= 0b11000000) and (header <= 0b11010100)) or (
-            (header >= 0b11100000) and (header <= 0b11110100)
-        ):
-            return self.decode_atom_f6_packet()
-
-        # Atom F5 packet header: from 0b11010101 to 0b11010111
-        if ((header >= 0b11010101) and (header <= 0b11010111)) or (header == 0b11110101):
-            return self.decode_atom_f5_packet()
-
-        # Atom F4 packet header: 0b110111XX
-        if header >> 2 == 0b110111:
-            return self.decode_atom_f4_packet()
-
-        # Atom F3 packet header: 0b11111XXX
-        if header >> 3 == 0b11111:
-            return self.decode_atom_f3_packet()
-
-        # Atom F2 packet header: 0b110110XX
-        if header >> 2 == 0b110110:
-            return self.decode_atom_f2_packet()
-
-        # Atom F1 packet header: 0b1111011X
-        if header >> 1 == 0b1111011:
-            return self.decode_atom_f1_packet()
-
-        raise HeaderNotRecognizedError(header)
+        name = ETM_HANDLERS.get(header)
+        if name is None:
+            raise HeaderNotRecognizedError(header)
+        handler: Callable[[ETMDecoder], Packet] = getattr(ETMDecoder, name)
+        return handler(self)
 
     def decode_extension_packet(self) -> Packet:
         # Check minimal number of bytes
@@ -265,54 +220,36 @@ class ETMDecoder(Decoder):
     # Misc/Info packets
     # \__________________
 
-    def decode_trace_info_packet(self) -> Packet:  # noqa: C901
-        # FIXME: ruff finds function too complex
-        # Check minimal number of bytes, PLCTL of 1 byte
-        packet_size: int = 2
-        if not self.check_remaining_trace(packet_size):
+    def field_end(self, start: int) -> int | None:
+        """The packet's size up to the end of the field at byte start, whose bytes continue while
+        bit 7 is set; None if the trace ends first."""
+        size = start + 1
+        while self.check_remaining_trace(size):
+            if not self.trace_data[self.trace_offset + size - 1] & 0x80:
+                return size
+            size += 1
+        return None
+
+    def decode_trace_info_packet(self) -> Packet:
+        # The header, then PLCTL: which sections follow
+        packet_size = self.field_end(1)
+        if packet_size is None:
             return self.create_incomplete_packet()
-
-        # Continuation bit activated for the section PLCTL
-        # Note: Not sure why this section might continue? The doc only talks about bits 0-3
-        while self.trace_data[self.trace_offset + packet_size - 1] & 0x80:
-            packet_size += 1
-            # Check remaining data size
-            if not self.check_remaining_trace(packet_size):
-                return self.create_incomplete_packet()
-
         plctl_bits: int = self.trace_data[self.trace_offset + 1] & 0x0F
         info_bits: int = 0
 
         # INFO section
         if plctl_bits & 0x1:
-            packet_size += 1
-            if not self.check_remaining_trace(packet_size):
+            info = packet_size
+            packet_size = self.field_end(info)
+            if packet_size is None:
                 return self.create_incomplete_packet()
+            info_bits = self.trace_data[self.trace_offset + info] & 0x3F
 
-            # Extract information payload
-            info_bits = self.trace_data[self.trace_offset + packet_size] & 0x1F
-
-            # Note: Not sure why this section might continue? The doc only talks about bits 0-5
-            while self.trace_data[packet_size - 1] & 0x80:
-                packet_size += 1
-                # Check remaining data size
-                if not self.check_remaining_trace(packet_size):
-                    return self.create_incomplete_packet()
-
-        # Key section - unimplemented, should not be there
-        if plctl_bits & 0x2:
-            msg = "KEY"
-            raise UnimplementedSectionError(msg)
-
-        # Speculation section - unimplemented, should not be there
-        if plctl_bits & 0x4:
-            msg = "SPEC"
-            raise UnimplementedSectionError(msg)
-
-        # Cycle counting section - unimplemented, should not be there
-        if plctl_bits & 0x8:
-            msg = "CYCT"
-            raise UnimplementedSectionError(msg)
+        # Key, speculation and cycle counting sections: unimplemented, should not be there
+        for bit, section in ((0x2, "KEY"), (0x4, "SPEC"), (0x8, "CYCT")):
+            if plctl_bits & bit:
+                raise UnimplementedSectionError(section)
 
         return ETMInfoPacket.trace_info(
             packet_info=self.create_packet_info(packet_size),

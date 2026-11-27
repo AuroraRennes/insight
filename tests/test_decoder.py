@@ -2,8 +2,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from insight.decoder.decoder import STMDecoder
-from insight.model.packets import STMDataPacket
+from insight.decoder.decoder import ETMDecoder, STMDecoder
+from insight.exceptions import HeaderNotRecognizedError
+from insight.model.packets import ETMIncompletePacket, ETMInfoPacket, STMDataPacket
 
 if TYPE_CHECKING:
     from insight.model.packets import STMPacket
@@ -11,6 +12,42 @@ if TYPE_CHECKING:
 
 # ETM Tests
 # \_____________
+
+
+def test_timestamp_headers():
+    # 0b0000001x, bit 0 set with a cycle count
+    for header, size in ((0x02, 8), (0x03, 11)):
+        packet = ETMDecoder(bytearray([header] + [0] * 10), sid=0x10).decode_packet()
+        assert packet.packet_info.size == size
+
+
+def test_unknown_header():
+    with pytest.raises(HeaderNotRecognizedError):
+        ETMDecoder(bytearray(b"\x05"), sid=0x10).decode_packet()
+
+
+def test_trace_info_after_other_packets():
+    # Atoms with bit 7 set, then the trace info: PLCTL 1 (an INFO section), INFO 0x25
+    decoder = ETMDecoder(bytearray(b"\xf8\xf8\x01\x01\x25\xf8\xf8"), sid=0x10)
+    decoder.trace_offset = 2
+    packet = decoder.decode_packet()
+    assert isinstance(packet, ETMInfoPacket)
+    assert packet.packet_info.size == 3
+    fields = packet.info_fields
+    assert (fields.cc_enabled, fields.cond_enabled, fields.p0_load, fields.p0_store) == (1, 2, 0, 1)
+
+
+def test_trace_info_fields_continue():
+    # PLCTL and INFO each over two bytes
+    decoder = ETMDecoder(bytearray(b"\x01\x81\x00\x85\x00"), sid=0x10)
+    packet = decoder.decode_packet()
+    assert packet.packet_info.size == 5
+    assert isinstance(packet, ETMInfoPacket)
+    assert packet.info_fields.cc_enabled == 1
+
+
+def test_trace_info_cut_short():
+    assert isinstance(ETMDecoder(bytearray(b"\x01\x01\x85"), sid=0x10).decode_packet(), ETMIncompletePacket)
 
 
 # STM Tests
