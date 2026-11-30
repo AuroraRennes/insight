@@ -46,6 +46,14 @@ def encoded_offset(insn: CsInsn) -> int:
     return 0
 
 
+def encoded_offsets(insns: Sequence[CsInsn], span: range) -> dict[Sym, Term]:
+    """The LO12 symbols of a group over span (LO12 for its first instruction, LO12@<offset> for
+    each), as the linker encoded them in the instructions."""
+    offsets = {Sym(f"LO12@{INSTRUCTION_SIZE * k}"): Term.of(encoded_offset(insns[k])) for k in span}
+    offsets[LO12] = Term.of(encoded_offset(insns[span[0]]))
+    return offsets
+
+
 def comparable(
     transfer: Transfer,
 ) -> tuple[
@@ -70,20 +78,24 @@ def describe(loc: Loc, dep: tuple[frozenset[Loc], frozenset[Loc]] | None) -> str
     return f"{loc} <- {text}"
 
 
-def differences(annotation: Transfer, reference: Transfer) -> list[str]:
+def differences(
+    annotation: Transfer, reference: Transfer, names: tuple[str, str] = ("annotation", "R")
+) -> list[str]:
+    """What differs between two transfers, each side named as names gives."""
+    a, r = names
     a_tags, a_sp, a_opaque, a_sends = comparable(annotation)
     r_tags, r_sp, r_opaque, r_sends = comparable(reference)
     found = [
-        f"annotation {describe(loc, a_tags.get(loc))}, R {describe(loc, r_tags.get(loc))}"
+        f"{a} {describe(loc, a_tags.get(loc))}, {r} {describe(loc, r_tags.get(loc))}"
         for loc in sorted(set(a_tags) | set(r_tags), key=str)
         if a_tags.get(loc) != r_tags.get(loc)
     ]
     if a_sp != r_sp:
-        found.append(f"annotation <SP> <- {a_sp or '<SP>'}, R <SP> <- {r_sp or '<SP>'}")
+        found.append(f"{a} <SP> <- {a_sp or '<SP>'}, {r} <SP> <- {r_sp or '<SP>'}")
     if a_opaque != r_opaque:
-        found.append(f"annotation {list(map(str, a_opaque))}, R {list(map(str, r_opaque))}")
+        found.append(f"{a} {list(map(str, a_opaque))}, {r} {list(map(str, r_opaque))}")
     if a_sends != r_sends:
-        found.append(f"annotation sends {list(map(str, a_sends))}, R {list(map(str, r_sends))}")
+        found.append(f"{a} sends {list(map(str, a_sends))}, {r} sends {list(map(str, r_sends))}")
     return found
 
 
@@ -224,9 +236,7 @@ def compare_block(
         if any(refs[k] is None for k in span):
             continue  # counted as unsupported
         # R reads the offset the linker encoded in the instruction.
-        offsets = {Sym(f"LO12@{INSTRUCTION_SIZE * k}"): Term.of(encoded_offset(insns[k])) for k in span}
-        offsets[LO12] = Term.of(encoded_offset(insns[span[0]]))
-        annotation = form.subst(offsets)
+        annotation = form.subst(encoded_offsets(insns, span))
         # One instruction against its rule, FP aside: a convention of the compiler.
         if group.count == 1:
             insn, ref = insns[span[0]], paired_refs[span[0]]
