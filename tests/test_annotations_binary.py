@@ -1,17 +1,22 @@
 import pytest
 
+from insight.annotations.against_r import compare_block
 from insight.annotations.binary import read_word_block
 from insight.annotations.framing import Entry, FramingError
 from insight.annotations.pairing import decode
+from insight.annotations.sendcheck import check_sends
 from insight.dsl.locations import Reg
 from insight.dsl.syntax import parse
-from tests.annotation_words import Z, ld, reg, x
+from tests.annotation_words import VZ, Z, group, ld, reg, v, x
+
+PAGE = 0x400000  # the channel's
 
 ENCODINGS = {
     "adrp x16, 0x400000": "f01f00f0",  # at 0x1000: the channel page
     "stp x0, x1, [x16]": "000600a9",
     "ldr x0, [x1]": "200040f9",
     "ret": "c0035fd6",
+    "cmeq v0.16b, v1.16b, v2.16b": "208c226e",
 }
 CODE = ("adrp x16, 0x400000", "stp x0, x1, [x16]", "ldr x0, [x1]", "ret")
 WORDS = (reg(x(16), Z), ld(x(0), 0, 3))  # X16 <- Z, then X0 <- M[S0 .. +8]
@@ -66,3 +71,28 @@ def test_the_table_lists_a_send_the_code_does_not_make(sends, offset, message):
     with pytest.raises(FramingError) as error:
         read_word_block(entry(sends), WORDS, PER_INSTRUCTION, code(*CODE))
     assert (error.value.offset, error.value.message) == (offset, message)
+
+
+def against_r(words, instructions=CODE, sends=(1, 1), starts=PER_INSTRUCTION) -> list[tuple[int, str]]:
+    """The send check's issues, then the comparison with R's, as the check runs them on a binary
+    build."""
+    insns = code(*instructions)
+    table = Entry(0x1000, 0x2000, len(insns), sends, words=len(words))
+    block = read_word_block(table, words, starts, insns)
+    found = check_sends(block, insns, PAGE)
+    return found.issues + compare_block(block, insns, found.sends, words=True).mismatches
+
+
+def test_words_against_r():
+    assert against_r(WORDS) == []
+
+
+def test_sources_only_against_r():
+    # A comparison's result carries no tag: R lists its sources as excluded, the words cannot.
+    cmeq = ("cmeq v0.16b, v1.16b, v2.16b",)
+    # V0 <- VZ per byte: the clear R gives, its exclusions aside.
+    assert against_r((group(v(0), VZ, VZ, 4, 0),), cmeq, (), ((0, 0),)) == []
+    # V0 <- V1 per byte: a flow R drops, one difference per byte.
+    found = against_r((group(v(0), v(1), VZ, 4, 0),), cmeq, (), ((0, 0),))
+    assert len(found) == 16
+    assert found[0] == (0, "cmeq v0.16b, v1.16b, v2.16b: annotation V0[0] <- V1[0], R V0[0] <- 0")

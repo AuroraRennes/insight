@@ -3,7 +3,7 @@ import pytest
 from insight.cli import main
 
 
-@pytest.mark.parametrize(("name", "code"), [("good", 0), ("bad", 1), ("old", 1)])
+@pytest.mark.parametrize(("name", "code"), [("good", 0), ("bad", 1), ("old", 1), ("words", 0)])
 def test_command_exit_code(name, code, capsys, annotation_elfs):
     assert main(["check", str(annotation_elfs / f"{name}.elf")]) == code
     assert f"{name}.elf: " in capsys.readouterr().out

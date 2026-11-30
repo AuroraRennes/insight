@@ -23,6 +23,23 @@ def test_good(report_of):
     assert report.page_origins == {"from entry": 1}  # the pair's x16, set before its block
 
 
+def test_binary(report_of):
+    # good.elf's blocks, their forms read from words and their sends from the table.
+    for against_r in (False, True):
+        report = report_of("words", against_r=against_r)
+        assert report.ok
+        assert (report.blocks, report.groups, report.sends) == (3, 13, 4)
+
+
+def test_binary_needs_forms(annotation_elfs):
+    with (annotation_elfs / "words.elf").open("rb") as file:
+        elf = ELFFile(file)
+        sections = elf.get_section_by_name
+        elf.get_section_by_name = lambda name: None if name == ".hbngforms" else sections(name)  # type: ignore[method-assign]
+        report = check_elf(elf)
+    assert [issue.message for issue in report.issues] == ["no .hbngforms in a binary build"]
+
+
 def test_bad_reports_every_block(report_of):
     report = report_of("bad")
     messages = [(issue.offset, issue.message.split(":")[0]) for issue in report.issues]

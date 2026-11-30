@@ -87,6 +87,12 @@ def differences(annotation: Transfer, reference: Transfer) -> list[str]:
     return found
 
 
+def without_excl(transfer: Transfer) -> Transfer:
+    """The transfer as words can write it: every location with its sources only."""
+    tags = {loc: Dep(dep.srcs, over=dep.over) for loc, dep in transfer.tags.items()}
+    return Transfer(tags, dict(transfer.values), transfer.opaque, transfer.sends)
+
+
 def without_fp(transfer: Transfer) -> Transfer:
     values: dict[ValueReg, Term] = {reg: term for reg, term in transfer.values.items() if reg != "FP"}
     return Transfer(dict(transfer.tags), values, transfer.opaque, transfer.sends)
@@ -184,8 +190,11 @@ def fp_update(insn: CsInsn, sent: tuple[int, ...]) -> Term | None:
     return None
 
 
-def compare_block(block: Block, insns: Sequence[CsInsn], sends: set[int] | None = None) -> Comparison:
-    """Each group against R, sends being the indices of the instructions that are sends."""
+def compare_block(
+    block: Block, insns: Sequence[CsInsn], sends: set[int] | None = None, *, words: bool = False
+) -> Comparison:
+    """Each group against R, sends being the indices of the instructions that are sends. With words
+    (a binary build), the annotation has no exclusions: only its sources are compared with R's."""
     sends = sends or set()
     result = Comparison()
     refs: list[Transfer | None] = []
@@ -220,10 +229,10 @@ def compare_block(block: Block, insns: Sequence[CsInsn], sends: set[int] | None 
         annotation = form.subst(offsets)
         # One instruction against its rule, FP aside: a convention of the compiler.
         if group.count == 1:
-            insn = insns[span[0]]
+            insn, ref = insns[span[0]], paired_refs[span[0]]
             result.mismatches.extend(
                 (group.offset, f"{insn.mnemonic} {insn.op_str}: {diff}")
-                for diff in differences(without_fp(annotation), paired_refs[span[0]])
+                for diff in differences(without_fp(annotation), without_excl(ref) if words else ref)
             )
             continue
         # A block form against R composed over its instructions, FP included (fp_update).
@@ -236,7 +245,7 @@ def compare_block(block: Block, insns: Sequence[CsInsn], sends: set[int] | None 
             continue
         result.mismatches.extend(
             (group.offset, f"{group.count} instructions: {diff}")
-            for diff in form_differences(annotation, composed)
+            for diff in form_differences(annotation, without_excl(composed) if words else composed)
         )
     return result
 

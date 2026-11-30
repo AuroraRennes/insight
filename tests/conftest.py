@@ -73,7 +73,7 @@ def log_test(request, caplog):
 
 @pytest.fixture(scope="session")
 def annotation_elfs(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The directory of good.elf, bad.elf and old.elf, built from data/annotations/elf in a
+    """The directory of good.elf, bad.elf, old.elf and words.elf, built from data/annotations/elf in a
     temporary directory; skipped without HBNG_BIN (the HBNG toolchain's bin directory)."""
     if not os.environ.get("HBNG_BIN"):
         pytest.skip("no annotated executables without HBNG_BIN")
