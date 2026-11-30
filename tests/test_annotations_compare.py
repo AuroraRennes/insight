@@ -1,4 +1,7 @@
-from insight.annotations.compare import compare_blocks
+import pytest
+from elftools.elf.elffile import ELFFile
+
+from insight.annotations.compare import compare_blocks, compare_builds
 from insight.annotations.framing import Block, Group
 from insight.annotations.pairing import decode
 from insight.dsl.syntax import parse
@@ -50,3 +53,33 @@ def test_exclusions_are_text_only():
     # Words cannot say excl: the text's are set aside.
     text = block((0, 1, "X1 <- X0 excl X2"), (1, 1, "X2 <- X1"), (2, 1, "X3 <- X2"), (3, 1, ""))
     assert compare_blocks(text, PER_INSTRUCTION, CODE) == ([], 4, 0)
+
+
+@pytest.fixture
+def compare_elfs(annotation_elfs):
+    def compare(text: str, binary: str):
+        paths = annotation_elfs / f"{text}.elf", annotation_elfs / f"{binary}.elf"
+        with paths[0].open("rb") as a, paths[1].open("rb") as b:
+            return compare_builds(ELFFile(a), ELFFile(b))
+
+    return compare
+
+
+def test_builds_of_the_same_program(compare_elfs):
+    # words.s has good.s's code and blocks, its annotations in words, except for the store-exclusive
+    # pair: good.s overwrites its 16 bytes, words.s ORs into them as the compiler does.
+    result = compare_elfs("good", "words")
+    assert (result.blocks, result.spans, result.composed) == (3, 13, 0)
+    assert {(issue.address, issue.offset) for issue in result.issues} == {(result.issues[0].address, 0)}
+    assert len(result.issues) == 16
+    assert "text M[S0] <- X8, binary M[S0] <- M[S0] | X8" in [issue.message for issue in result.issues]
+
+
+def test_builds_of_different_code(compare_elfs):
+    result = compare_elfs("bad", "words")
+    assert [issue.message for issue in result.issues] == [".text: different code"]
+
+
+def test_builds_in_the_wrong_order(compare_elfs):
+    with pytest.raises(ValueError, match="the text build has binary annotations"):
+        compare_elfs("words", "good")

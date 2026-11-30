@@ -2,6 +2,7 @@
 
 insight check <elf>              check the HBNG annotations of an executable
 insight check --against-r <elf>  also compare each instruction's annotation with R
+insight compare <text> <binary>  compare a text and a binary build of the same program, form by form
 insight forms <elf>... -o <json> --origin <text>  add AArch64 executables to a corpus of forms
 insight fliptest <json>          flip tests of R over a corpus
 insight replay <elf> <trace>     replay a flowsight-qemu trace of the executable: addresses audited, alarms
@@ -19,6 +20,7 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 
 from insight.annotations.check import check_elf
+from insight.annotations.compare import compare_builds
 from insight.drain.events import Kind
 from insight.flips.forms import Corpus, add_file, load_corpus, save_corpus
 
@@ -44,6 +46,17 @@ def arguments() -> argparse.ArgumentParser:
         "--against-r",
         action="store_true",
         help="also compare each instruction's annotation with R, the reference semantics",
+    )
+    compare = commands.add_parser(
+        "compare", help="compare a text and a binary build of the same program: same code, same forms"
+    )
+    compare.add_argument("text", type=Path, help="the build with text annotations")
+    compare.add_argument("binary", type=Path, help="the build with binary annotations")
+    compare.add_argument(
+        "--max-issues",
+        type=int,
+        default=DEFAULT_MAX_ISSUES,
+        help=f"issues to print, all being counted (default {DEFAULT_MAX_ISSUES})",
     )
     forms = commands.add_parser("forms", help="add the instruction forms of AArch64 executables to a corpus")
     forms.add_argument("elfs", type=Path, nargs="+", help="AArch64 ELF files")
@@ -268,10 +281,32 @@ def drain(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def compare(text: Path, binary: Path, max_issues: int) -> int:
+    with text.open("rb") as text_file, binary.open("rb") as binary_file:
+        try:
+            result = compare_builds(ELFFile(text_file), ELFFile(binary_file))
+        except ValueError as error:
+            sys.stdout.write(f"{error}\n")
+            return 1
+    out = sys.stdout
+    for issue in result.issues[:max_issues]:
+        out.write(f"{issue}\n")
+    if len(result.issues) > max_issues:
+        out.write(f"... {len(result.issues) - max_issues} more\n")
+    out.write(
+        f"{text} against {binary}: {result.blocks} blocks, {result.spans} spans compared"
+        f" ({result.composed} composed: the builds cut their forms differently),"
+        f" {len(result.issues)} issues\n"
+    )
+    return 0 if result.ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 (one return per command)
     args = arguments().parse_args(argv)
     if args.command == "check":
         return check(args.elf, args.max_issues, against_r=args.against_r)
+    if args.command == "compare":
+        return compare(args.text, args.binary, args.max_issues)
     if args.command == "forms":
         return forms(args.elfs, args.output, args.origin)
     if args.command == "fliptest":

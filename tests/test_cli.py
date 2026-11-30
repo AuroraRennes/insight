@@ -20,3 +20,9 @@ def test_command_limits_the_printed_issues(capsys, annotation_elfs):
 def test_command_counts_the_sends_whose_page_is_not_followed(capsys, annotation_elfs):
     main(["check", str(annotation_elfs / "good.elf")])
     assert "sends whose page is not followed in the block: 1 from entry" in capsys.readouterr().out
+
+
+def test_compare(capsys, annotation_elfs):
+    # The fixtures differ in one block's store-exclusive (test_annotations_compare).
+    assert main(["compare", str(annotation_elfs / "good.elf"), str(annotation_elfs / "words.elf")]) == 1
+    assert "3 blocks, 13 spans compared (0 composed" in capsys.readouterr().out
