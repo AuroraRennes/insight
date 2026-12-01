@@ -8,16 +8,8 @@ from typing import TYPE_CHECKING
 from elftools.elf.constants import SH_FLAGS
 
 from insight.annotations.against_r import differences, encoded_offsets, without_excl
-from insight.annotations.check import Issue, block_readers
-from insight.annotations.framing import (
-    ANNOTATION_SECTION,
-    BLOCK_TABLE_SECTION,
-    INSTRUCTION_SIZE,
-    AnnotationFormat,
-    FramingError,
-    annotation_format,
-    block_table,
-)
+from insight.annotations.check import Issue, elf_readers
+from insight.annotations.framing import INSTRUCTION_SIZE, AnnotationFormat, FramingError
 from insight.annotations.pairing import code_at, decode, pair_sends, register_writes
 from insight.dsl.errors import DslError
 from insight.dsl.transfer import Transfer, compose
@@ -108,18 +100,11 @@ def readers(
 ) -> tuple[dict[int, Entry], dict[int, Callable[[], Block]]]:
     """The build's entries and block readers, by address; ValueError unless it is in expected's
     format."""
-    table_section = elf.get_section_by_name(BLOCK_TABLE_SECTION)
-    annotations = elf.get_section_by_name(ANNOTATION_SECTION)
-    if table_section is None or annotations is None:
-        msg = f"no {BLOCK_TABLE_SECTION} or {ANNOTATION_SECTION} section: not built with the HBNG compiler"
-        raise ValueError(msg)
-    found = annotation_format(elf)
+    found, pairs = elf_readers(elf, issues)
     if found is not expected:
         msg = f"the {expected.name.lower()} build has {found.name.lower()} annotations"
         raise ValueError(msg)
-    table = block_table(table_section.data())
-    pairs = block_readers(elf, table, annotations, issues, binary=expected is AnnotationFormat.BINARY)
-    return {entry.address: entry for entry in table}, {entry.address: read for entry, read in pairs}
+    return {entry.address: entry for entry, _ in pairs}, {entry.address: read for entry, read in pairs}
 
 
 def entry_issues(text: dict[int, Entry], binary: dict[int, Entry]) -> list[Issue]:

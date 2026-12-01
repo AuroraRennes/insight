@@ -233,6 +233,19 @@ def block_readers(
     return [(entry, partial(read_words, elf, entry, data, base, starts)) for entry in table]
 
 
+def elf_readers(elf: ELFFile, issues: list[Issue]) -> tuple[AnnotationFormat, list[Reader]]:
+    """The executable's annotation format, and each entry with the reading of its block; ValueError
+    without HBNG annotations."""
+    table_section = elf.get_section_by_name(BLOCK_TABLE_SECTION)
+    annotations = elf.get_section_by_name(ANNOTATION_SECTION)
+    if table_section is None or annotations is None:
+        msg = f"no {BLOCK_TABLE_SECTION} or {ANNOTATION_SECTION} section: not built with the HBNG compiler"
+        raise ValueError(msg)
+    found = annotation_format(elf)
+    table = block_table(table_section.data())
+    return found, block_readers(elf, table, annotations, issues, binary=found is AnnotationFormat.BINARY)
+
+
 def read_words(
     elf: ELFFile, entry: Entry, data: bytes, base: int, starts: dict[int, tuple[tuple[int, int], ...]]
 ) -> Block:

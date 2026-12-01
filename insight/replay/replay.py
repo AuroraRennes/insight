@@ -16,7 +16,7 @@ from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 
 from insight.annotations.against_r import LO12, encoded_offset
-from insight.annotations.framing import Entry, annotation_texts, read_block
+from insight.annotations.check import elf_readers
 from insight.annotations.pairing import code_at, decode, pair_sends, register_writes
 from insight.dsl.locations import Mem
 from insight.dsl.terms import Sym, Term
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
     from capstone import CsInsn
 
+    from insight.annotations.check import Issue
     from insight.annotations.framing import Block
     from insight.dsl.transfer import Transfer
     from insight.replay.trace import Record
@@ -214,13 +215,13 @@ class Frame:
 class Replay:
     def __init__(
         self,
-        blocks: Mapping[int, tuple[Entry, str]],
+        blocks: Mapping[int, Callable[[], Block]],
         insns: Callable[[Block], list[CsInsn]],
         symbols: Symbols | None = None,
         word: Callable[[int], bytes] | None = None,
         readonly: Iterable[tuple[int, int]] = (),
     ) -> None:
-        self.blocks = blocks  # each block's table entry and text, parsed when first entered
+        self.blocks = blocks  # the reading of each block, done when it is first entered
         self.insns = insns
         self.word = word or (lambda _: b"")
         self.readonly = sorted(readonly)  # (start, end) of the image's read-only segments
@@ -256,8 +257,7 @@ class Replay:
     def code(self, addr: int) -> Compiled:
         code = self.compiled.get(addr)
         if code is None:
-            entry, text = self.blocks[addr]
-            block = read_block(text, addr, entry)
+            block = self.blocks[addr]()
             code = self.compiled[addr] = compile_block(block, self.insns(block))
         return code
 
@@ -630,5 +630,13 @@ def replay_file(elf_path: Path, trace_path: Path) -> Result:
             if seg["p_type"] == "PT_LOAD" and not seg["p_flags"] & P_FLAGS.PF_W
         ]
         word = functools.cache(lambda addr: code_at(elf, addr, INSTRUCTION))  # the padding is revisited
-        replay = Replay(annotation_texts(elf), insns, elf_symbols(elf), word, readonly)
+        issues: list[Issue] = []
+        try:
+            _, readers = elf_readers(elf, issues)
+        except ValueError as error:
+            raise ReplayError(str(error)) from error
+        if issues:
+            raise ReplayError(str(issues[0]))
+        blocks = {entry.address: read for entry, read in readers}
+        replay = Replay(blocks, insns, elf_symbols(elf), word, readonly)
         return replay.run(Stream(trace.records))

@@ -317,23 +317,3 @@ def cut_forms(
             raise FramingError(msg, entry.address)
         forms.append((instruction, next_instruction - instruction, words[word:next_word]))
     return forms
-
-
-def read_blocks(elf: ELFFile) -> list[Block]:
-    """Every annotated block of an executable."""
-    return [read_block(text, address, entry) for address, (entry, text) in annotation_texts(elf).items()]
-
-
-def annotation_texts(elf: ELFFile) -> dict[int, tuple[Entry, str]]:
-    """Every annotated block's entry and text, by address, not parsed yet."""
-    table_section = elf.get_section_by_name(BLOCK_TABLE_SECTION)
-    annotation_section = elf.get_section_by_name(ANNOTATION_SECTION)
-    if table_section is None or annotation_section is None:
-        msg = f"no {BLOCK_TABLE_SECTION} or {ANNOTATION_SECTION} section: not built with the HBNG compiler"
-        raise ValueError(msg)
-    if annotation_format(elf) is not AnnotationFormat.TEXT:
-        msg = "binary annotations: not read yet"
-        raise ValueError(msg)
-    table = block_table(table_section.data())
-    texts = block_texts(table, annotation_section.data(), annotation_section["sh_addr"])
-    return {entry.address: (entry, text) for entry, text in texts}
