@@ -201,7 +201,8 @@ def replay(elf: Path, trace: Path) -> int:
         f" {result.sends} sends, "
         f"{result.accesses} accesses ({result.readonly_loads} read-only loads not named, "
         f"{result.discarded_loads} into the zero register), "
-        f"{result.syscalls} syscalls, {result.signals} signals, {result.padding} padding nops, "
+        f"{result.syscalls} syscalls ({result.restarts} restarted), {result.signals} signals,"
+        f" {result.padding} padding nops, "
         f"{result.skipped_before_start} instructions before tracking; alarms={len(result.alarms)}\n"
     )
     if result.words:

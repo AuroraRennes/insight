@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
 INSTRUCTION = 4
 NOP = bytes.fromhex("1f2003d5")
+SVC_MASK, SVC = 0xFFE0001F, 0xD4000001  # svc #imm
 EVENTS = frozenset("YLCM")
 SIGRETURN = 139  # rt_sigreturn
 RESTORER_SIZE = 8  # the C library's restorer: mov x8, #139; svc 0
@@ -86,6 +87,7 @@ class Result:
     readonly_loads: int = 0  # loads from read-only segments the annotations do not name
     discarded_loads: int = 0  # loads into the zero register
     fault: str | None = None  # where the instruction whose fatal fault ended the trace is
+    restarts: int = 0  # syscalls a signal interrupted, run again after its handler
     # A binary build's words, over the groups run
     words: Counter[str] = field(default_factory=Counter)  # main words, by kind
     extension_words: Counter[str] = field(default_factory=Counter)  # by sub-kind
@@ -245,6 +247,7 @@ class Replay:
         self.syscall = 0  # number of the syscall whose events come
         self.alarm_syscall = -1  # index of the syscall the last alarm belongs to
         self.runs: dict[int, int] = {}  # times each group with words was applied, by address
+        self.resumed = False  # an rt_sigreturn just restored the interrupted block
 
     # Messages
     # \_________
@@ -387,6 +390,11 @@ class Replay:
         """The group at addr: the current block's next, or a new block's first. None for an
         alignment nop between blocks, run when a block falls through it."""
         cur = self.current
+        if self.resumed:
+            self.resumed = False
+            if cur is not None and self.restarted(cur, addr):
+                cur.next_group -= 1
+                self.result.restarts += 1
         if cur is not None and cur.form is None and not cur.finished and cur.next_address == addr:
             group = cur.code.groups[cur.next_group]
             cur.next_group += 1
@@ -414,6 +422,20 @@ class Replay:
         self.result.blocks += 1
         self.current.next_group = 1
         return self.current.code.groups[0]
+
+    def restarted(self, cur: Instance, addr: int) -> bool:
+        """Whether the interrupted block resumes at the svc it last ran: the kernel restarts a
+        syscall a signal interrupted by going back to its svc, once the handler returns."""
+        if cur.form is not None or cur.next_group == 0:
+            return False
+        group = cur.code.groups[cur.next_group - 1]
+        word = self.word(addr)
+        return (
+            group.address == addr
+            and group.count == 1
+            and len(word) == INSTRUCTION
+            and int.from_bytes(word, "little") & SVC_MASK == SVC
+        )
 
     def start(self, stream: Stream, group: Group) -> None:
         """A group of one instruction runs at once; a block form, over its instructions."""
@@ -580,6 +602,7 @@ class Replay:
         self.current = frame.instance
         state.sp, state.fp = frame.sp, frame.fp
         self.result.signals += 1
+        self.resumed = True
 
     def event(self, record: Record) -> None:
         """One of KSight's events: a label sets the tags of a range, a move carries them along, and

@@ -232,6 +232,13 @@ def test_replay_signal_through_ucontext(traced: Path):
     assert [(alarm.syscall, alarm.fd, alarm.tagged) for alarm in result.alarms] == [(64, 1, 8)]
 
 
+def test_replay_restarts_an_interrupted_syscall(traced: Path):
+    """restart.s: the handler interrupts the read, then the read's svc runs again."""
+    result = replay_file(traced / "restart.elf", traced / "restart.trace")
+    assert (result.signals, result.restarts, result.syscalls) == (1, 1, 8)
+    assert not result.alarms
+
+
 def test_words_run():
     """Each group's words, times its runs; the temporaries of the groups that use some."""
     # mov x1, x0; mov x2, x1; mov x3, x2; ret: one instruction, then a form over the other three.
