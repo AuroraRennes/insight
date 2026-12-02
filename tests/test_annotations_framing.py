@@ -1,6 +1,8 @@
 import struct
+from typing import cast
 
 import pytest
+from elftools.elf.elffile import ELFFile
 
 from insight.annotations.framing import (
     AnnotationFormat,
@@ -113,15 +115,19 @@ class _Elf:
         return _Section(self.info) if name == ".hbnginfo" and self.info is not None else None
 
 
+def _elf(info: bytes | None) -> ELFFile:
+    return cast("ELFFile", _Elf(info))
+
+
 def test_format_version():
-    assert annotation_format(_Elf(b"\x02\x00\x00\x00")) is AnnotationFormat.TEXT  # type: ignore[arg-type]
-    assert annotation_format(_Elf(b"\x02\x00\x01\x00")) is AnnotationFormat.BINARY  # type: ignore[arg-type]
+    assert annotation_format(_elf(b"\x02\x00\x00\x00")) is AnnotationFormat.TEXT
+    assert annotation_format(_elf(b"\x02\x00\x01\x00")) is AnnotationFormat.BINARY
     with pytest.raises(ValueError, match=r"no \.hbnginfo: an old table"):
-        annotation_format(_Elf(None))  # type: ignore[arg-type]
+        annotation_format(_elf(None))
     with pytest.raises(ValueError, match="version 1, InSight reads version 2"):
-        annotation_format(_Elf(b"\x01\x00"))  # type: ignore[arg-type]
+        annotation_format(_elf(b"\x01\x00"))
     with pytest.raises(ValueError, match="annotation format 2"):
-        annotation_format(_Elf(b"\x02\x00\x02\x00"))  # type: ignore[arg-type]
+        annotation_format(_elf(b"\x02\x00\x02\x00"))
 
 
 def test_entries_carry_their_word_count():

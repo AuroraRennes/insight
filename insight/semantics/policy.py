@@ -51,7 +51,7 @@ class Inputs:
     def excluded_for(self, out: object) -> frozenset[object]:
         """The inputs whose flows into out are dropped. An untagged input that is not the
         destination keeps its own tag: its flow into itself is not dropped."""
-        excluded: set[object] = set(NON_LOCATIONS) | set(self.address) | set(self.untagged)
+        excluded: set[object] = {*NON_LOCATIONS, *self.address, *self.untagged}
         if out == self.writeback or (isinstance(out, VByte) and out.n != self.dest):
             excluded.discard(out)
         return frozenset(excluded)

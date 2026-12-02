@@ -25,6 +25,7 @@ from insight.dsl.terms import Term
 
 if TYPE_CHECKING:
     from capstone import CsInsn
+    from capstone.arm64 import Arm64Op
 
 FP_INDEX = 29
 EXT_KINDS = {3: "uxtw", 4: "uxtx", 7: "sxtw", 8: "sxtx"}
@@ -149,18 +150,18 @@ class VReg:
         return [self.byte(j * self.lane + i) for i in range(self.lane)]
 
 
-def vreg(insn: CsInsn, op: object) -> VReg | None:
+def vreg(insn: CsInsn, op: Arm64Op) -> VReg | None:
     """The FP/SIMD register an operand names, or None. Capstone leaves the arrangement out of
     some element operands ('fmov x0, v1.d[1]', 'mov d0, v0.d[1]'): the lane comes from the text."""
-    name = insn.reg_name(op.reg)  # type: ignore[attr-defined]
+    name = insn.reg_name(op.reg)
     if not name or name[0] not in "bhsdqv" or not name[1:].isdigit() or not 0 <= int(name[1:]) <= 31:
         return None
     n = int(name[1:])
     if name[0] != "v":
         return VReg(n, LANE_BYTES[name[0]], 1)
-    index = op.vector_index if op.vector_index >= 0 else None  # type: ignore[attr-defined]
-    if op.vas in ARRANGEMENTS:  # type: ignore[attr-defined]
-        lane, lanes = ARRANGEMENTS[op.vas]  # type: ignore[attr-defined]
+    index = op.vector_index if op.vector_index >= 0 else None
+    if op.vas in ARRANGEMENTS:
+        lane, lanes = ARRANGEMENTS[op.vas]
         return VReg(n, lane, 1 if index is not None else lanes, index)
     match = re.search(rf"\bv{n}\.(\d*)([bhsd])\b", insn.op_str)
     if match is None:

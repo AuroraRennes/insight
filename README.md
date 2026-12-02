@@ -29,7 +29,7 @@ uv run pytest
 # Lint, format and type checks (as in CI; drop --check to reformat)
 uv run ruff check
 uv run ruff format --check
-uv run mypy .
+uv run ty check
 ```
 
 ## Usage

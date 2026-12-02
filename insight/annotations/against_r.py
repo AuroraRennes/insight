@@ -221,7 +221,9 @@ def compare_block(
             continue
         result.jump_table_loads += convention and i not in sends
         fp = fp_update(insn, tuple(reg.n for reg in ref.sends))
-        values = dict(ref.values) | ({"FP": fp} if fp is not None else {})
+        values = dict(ref.values)
+        if fp is not None:
+            values["FP"] = fp
         refs.append(
             Transfer(ref.tags, values, ref.opaque, ref.sends).subst({LO12: Term.of(encoded_offset(insn))})
         )

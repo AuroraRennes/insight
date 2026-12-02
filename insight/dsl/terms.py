@@ -75,7 +75,8 @@ def hex_text(value: int) -> str:
 
 
 def atom_key(atom: Atom) -> tuple[int, str]:
-    order = {Sym: 0, Ext: 1, And: 2}[type(atom)]
+    orders: dict[type[Atom], int] = {Sym: 0, Ext: 1, And: 2}
+    order = orders[type(atom)]
     return (order, str(atom))
 
 

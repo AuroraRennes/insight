@@ -35,7 +35,7 @@ def test_binary_needs_forms(annotation_elfs):
     with (annotation_elfs / "words.elf").open("rb") as file:
         elf = ELFFile(file)
         sections = elf.get_section_by_name
-        elf.get_section_by_name = lambda name: None if name == ".hbngforms" else sections(name)  # type: ignore[method-assign]
+        elf.get_section_by_name = lambda name: None if name == ".hbngforms" else sections(name)
         report = check_elf(elf)
     assert [issue.message for issue in report.issues] == ["no .hbngforms in a binary build"]
 
@@ -65,7 +65,7 @@ def test_old_format_stops_the_check(report_of):
 def test_not_an_hbng_executable(annotation_elfs):
     with (annotation_elfs / "good.elf").open("rb") as file:
         elf = ELFFile(file)
-        elf.get_section_by_name = lambda name: None  # type: ignore[method-assign]
+        elf.get_section_by_name = lambda name: None
         with pytest.raises(ValueError, match="not built with the HBNG"):
             check_elf(elf)
 
@@ -87,6 +87,6 @@ def test_index_issues_are_reported(annotation_elfs):
     with (annotation_elfs / "good.elf").open("rb") as file:
         elf = ELFFile(file)
         sections = elf.get_section_by_name
-        elf.get_section_by_name = lambda name: None if name == ".hbngidx" else sections(name)  # type: ignore[method-assign]
+        elf.get_section_by_name = lambda name: None if name == ".hbngidx" else sections(name)
         report = check_elf(elf)
     assert [issue.message for issue in report.issues] == ["no .hbngidx"]

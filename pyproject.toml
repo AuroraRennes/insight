@@ -21,10 +21,10 @@ insight = "insight.cli:main"
 
 [dependency-groups]
 dev = [
-    "mypy",
     "pytest",
     "pytest-mock",
     "ruff",
+    "ty",
 ]
 
 # ===================================================
@@ -33,14 +33,6 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["insight*"]
-
-# ===================================================
-# Mypy - type hints
-# ===================================================
-
-[tool.mypy]
-ignore_missing_imports = true
-check_untyped_defs = true
 
 # ===================================================
 # Ruff - linter
