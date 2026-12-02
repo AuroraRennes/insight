@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -454,3 +455,54 @@ def check_bytes(start: int, n: int, index: int) -> None:
     if start + n > V_BYTES:
         msg = f"V bytes {start} to {start + n - 1}"
         raise WordError(msg, index)
+
+
+# Profiles
+# \_________
+
+
+@dataclass(frozen=True)
+class Profile:
+    """What a form's words are: its main words by kind, its extension words by sub-kind, and the
+    temporaries it uses, T0-T3 and VT0-VT3."""
+
+    kinds: Counter[str]
+    extensions: Counter[str]
+    x_temporaries: int
+    v_temporaries: int
+
+
+def profile(words: Sequence[int]) -> Profile:
+    """The profile of one form's words, which must decode."""
+    grouped = group_words(words)
+    kinds = Counter(word.name() for word in grouped)
+    extensions: Counter[str] = Counter()
+    for word in grouped:
+        for sub, payloads in word.extensions.items():
+            extensions[EXTENSION_NAMES[sub]] += len(payloads)
+    x: set[int] = set()
+    v: set[int] = set()
+    for word in grouped:
+        for f, vector in register_fields(decode_word(word)):
+            # With T, 31 is SP's tag or VZ, not a temporary.
+            if f.t and f.n != ZERO:
+                (v if vector else x).add(f.n)
+    return Profile(kinds, extensions, len(x), len(v))
+
+
+# The register fields of each word type, with whether each names a V register; a memory word's
+# depends on its kind, value and control words name none.
+REGISTER_FIELDS: dict[type, tuple[tuple[str, bool], ...]] = {
+    RegisterWord: (("d", False), ("a", False), ("b", False)),
+    GroupWord: (("d", True), ("a", True), ("b", True)),
+    MoveWord: (("d", True), ("a", True)),
+    FromXWord: (("d", True), ("a", False), ("b", False)),
+    ToXWord: (("d", False), ("a", True), ("b", False)),
+}
+
+
+def register_fields(word: DecodedWord) -> list[tuple[Field, bool]]:
+    """The word's register fields, each with whether it names a V register."""
+    if isinstance(word, MemoryWord):
+        return [(word.reg, word.vector)]
+    return [(getattr(word, name), vector) for name, vector in REGISTER_FIELDS.get(type(word), ())]

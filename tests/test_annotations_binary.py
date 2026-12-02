@@ -40,6 +40,7 @@ def test_sends_come_from_the_table():
     assert block.groups[1].form.sends == (Reg(1), Reg(0))
     assert block.groups[1].send_at == (4, 4)
     assert block.groups[2].form.tags == parse("X0 <- M[S0 .. +8]").normalized().tags
+    assert [group.words for group in block.groups] == [WORDS[:1], (), WORDS[1:], ()]
 
 
 def test_a_block_form():

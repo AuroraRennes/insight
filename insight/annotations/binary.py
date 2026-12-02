@@ -64,6 +64,6 @@ def read_word_block(
         sends = table_sends(entry, insns, first, count)
         send_at = tuple(INSTRUCTION_SIZE * index for index in entry.sends if first <= index < first + count)
         form = Transfer(meaning.tags, meaning.values, meaning.opaque, sends)
-        groups.append(Group(offset, form, count, send_at))
+        groups.append(Group(offset, form, count, send_at, form_words))
         word += len(form_words)
     return Block(entry.address, tuple(groups))

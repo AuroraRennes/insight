@@ -16,6 +16,7 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from elftools.elf.elffile import ELFFile
 
@@ -23,6 +24,9 @@ from insight.annotations.check import check_elf
 from insight.annotations.compare import compare_builds
 from insight.drain.events import Kind
 from insight.flips.forms import Corpus, add_file, load_corpus, save_corpus
+
+if TYPE_CHECKING:
+    from collections import Counter
 
 DEFAULT_MAX_ISSUES = 50
 
@@ -200,12 +204,30 @@ def replay(elf: Path, trace: Path) -> int:
         f"{result.syscalls} syscalls, {result.signals} signals, {result.padding} padding nops, "
         f"{result.skipped_before_start} instructions before tracking; alarms={len(result.alarms)}\n"
     )
+    if result.words:
+        out.write(f"{trace}: {words_line(result.words, result.extension_words, result.instructions)}")
+        out.write(
+            f"; {result.forms_with_temporaries} groups use temporaries, at most"
+            f" {result.temporaries[0]} T and {result.temporaries[1]} VT\n"
+        )
     if result.fault is not None:
         out.write(f"{trace}: ended by a fatal fault at {result.fault} (no access, nothing after)\n")
     if result.sends_left:
         out.write(f"{trace}: {result.sends_left} sends left over at the end\n")
         return 1
     return 0
+
+
+def words_line(kinds: Counter[str], extensions: Counter[str], instructions: int) -> str:
+    """The words run, by kind, then the extension words, by sub-kind."""
+    total = kinds.total() + extensions.total()
+    per = total / instructions if instructions else 0
+    by_kind = ", ".join(f"{n} {kind}" for kind, n in kinds.most_common())
+    by_sub = ", ".join(f"{n} {sub}" for sub, n in extensions.most_common())
+    return (
+        f"{total} words run ({per:.2f} per instruction): {by_kind};"
+        f" {extensions.total()} of them extension words ({by_sub or 'none'})"
+    )
 
 
 def compact(args: argparse.Namespace) -> int:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import bisect
 import contextlib
 import functools
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -18,6 +19,8 @@ from elftools.elf.sections import SymbolTableSection
 from insight.annotations.against_r import LO12, encoded_offset
 from insight.annotations.check import elf_readers
 from insight.annotations.pairing import code_at, decode, pair_sends, register_writes
+from insight.annotations.words import Profile
+from insight.annotations.words import profile as words_profile
 from insight.dsl.locations import Mem
 from insight.dsl.terms import Sym, Term
 from insight.replay.codegen import generate
@@ -83,6 +86,11 @@ class Result:
     readonly_loads: int = 0  # loads from read-only segments the annotations do not name
     discarded_loads: int = 0  # loads into the zero register
     fault: str | None = None  # where the instruction whose fatal fault ended the trace is
+    # A binary build's words, over the groups run
+    words: Counter[str] = field(default_factory=Counter)  # main words, by kind
+    extension_words: Counter[str] = field(default_factory=Counter)  # by sub-kind
+    forms_with_temporaries: int = 0  # groups run whose words use a temporary
+    temporaries: tuple[int, int] = (0, 0)  # the most X and V temporaries one of them uses
 
 
 @dataclass(frozen=True)
@@ -97,6 +105,7 @@ class Group:
     unsupported: str | None = None  # the text of an unsupported instruction
     discards: bool = False  # a load into the zero register: no tag changes, nothing to name
     count: int = 1  # the instructions it covers: more than one for a block form
+    profile: Profile | None = None  # its words, in a binary build
 
 
 @dataclass(frozen=True)
@@ -145,6 +154,7 @@ def compile_block(block: Block, insns: list[CsInsn], image_base: int = 0) -> Com
                 unsupported=unsupported,
                 discards=discards,
                 count=group.count,
+                profile=words_profile(group.words) if group.words else None,
             )
         )
     return Compiled(block, tuple(groups))
@@ -234,6 +244,7 @@ class Replay:
         self.frames: list[Frame] = []  # signals being handled
         self.syscall = 0  # number of the syscall whose events come
         self.alarm_syscall = -1  # index of the syscall the last alarm belongs to
+        self.runs: dict[int, int] = {}  # times each group with words was applied, by address
 
     # Messages
     # \_________
@@ -268,7 +279,28 @@ class Replay:
         while stream.next_send() is not None:
             left += 1
         self.result.sends_left = left
+        self.count_words()
         return self.result
+
+    def count_words(self) -> None:
+        """The words of the groups run: each group's profile times its runs."""
+        result = self.result
+        most_x = most_v = 0
+        for code in self.compiled.values():
+            for group in code.groups:
+                runs = self.runs.get(group.address, 0)
+                if group.profile is None or not runs:
+                    continue
+                profile = group.profile
+                for kind, n in profile.kinds.items():
+                    result.words[kind] += n * runs
+                for sub, n in profile.extensions.items():
+                    result.extension_words[sub] += n * runs
+                if profile.x_temporaries or profile.v_temporaries:
+                    result.forms_with_temporaries += runs
+                    most_x = max(most_x, profile.x_temporaries)
+                    most_v = max(most_v, profile.v_temporaries)
+        result.temporaries = (most_x, most_v)
 
     def run_records(self, stream: Stream) -> None:
         while (record := stream.next()) is not None:
@@ -429,6 +461,8 @@ class Replay:
             run.addrs, state.sp, state.fp, cur.sent, state.x, state.v, state.mem.pages, state.mem.set
         )
         self.result.groups += 1
+        if group.profile is not None:
+            self.runs[group.address] = self.runs.get(group.address, 0) + 1
 
     def run_group(self, stream: Stream, group: Group) -> None:
         cur = self.current
@@ -450,6 +484,8 @@ class Replay:
             addrs, state.sp, state.fp, sent, state.x, state.v, state.mem.pages, state.mem.set
         )
         self.result.groups += 1
+        if group.profile is not None:
+            self.runs[group.address] = self.runs.get(group.address, 0) + 1
 
     def take_sends(self, stream: Stream, cur: Instance, group: Group) -> None:
         """The block's sends up to the last one the group emits or refers to, from the FIFO. A

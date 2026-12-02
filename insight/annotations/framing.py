@@ -59,6 +59,7 @@ class Group:
     form: Transfer
     count: int = 1  # the instructions it describes, from offset on
     send_at: tuple[int, ...] = ()  # the offset of each send's instruction
+    words: tuple[int, ...] = ()  # in a binary build, the form's words
 
 
 @dataclass(frozen=True)

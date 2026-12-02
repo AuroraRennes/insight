@@ -1,15 +1,17 @@
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 
-from insight.annotations.framing import Entry, read_block
+from insight.annotations.framing import Block, Entry, Group, read_block
 from insight.annotations.pairing import decode
 from insight.dsl.locations import Mem, Reg, VByte
+from insight.dsl.syntax import parse
 from insight.dsl.terms import Term
-from insight.replay.replay import ReplayError, compile_block, replay_file
+from insight.replay.replay import Replay, ReplayError, compile_block, replay_file
 from insight.replay.state import PAGE, Shadow, State
 from insight.replay.trace import (
     FORMATS,
@@ -21,6 +23,7 @@ from insight.replay.trace import (
     parse_header,
     parse_records,
 )
+from tests.annotation_words import reg, t, x
 
 FIXTURES = Path(__file__).parent.parent / "data" / "replay"
 
@@ -227,3 +230,25 @@ def test_replay_signal_through_ucontext(traced: Path):
     result = replay_file(traced / "signal.elf", traced / "signal.trace")
     assert (result.blocks, result.signals, result.syscalls) == (2, 1, 8)
     assert [(alarm.syscall, alarm.fd, alarm.tagged) for alarm in result.alarms] == [(64, 1, 8)]
+
+
+def test_words_run():
+    """Each group's words, times its runs; the temporaries of the groups that use some."""
+    # mov x1, x0; mov x2, x1; mov x3, x2; ret: one instruction, then a form over the other three.
+    insns = decode(bytes.fromhex("e10300aae20301aae30302aac0035fd6"), 0x1000)
+    form = (reg(t(0), x(0)), reg(x(2), t(0)), reg(x(3), t(0)))
+    block = Block(
+        0x1000,
+        (
+            Group(0, parse("X1 <- X0"), 1, words=(reg(x(1), x(0)),)),
+            Group(4, parse("X2 <- X0\nX3 <- X0"), 3, words=form),
+        ),
+    )
+    replay = Replay({}, lambda _: insns)
+    replay.compiled[0x1000] = compile_block(block, insns)
+    replay.runs = {0x1000: 3, 0x1004: 2}
+    replay.count_words()
+    result = replay.result
+    assert result.words == Counter(register=3 * 1 + 2 * 3)
+    assert not result.extension_words
+    assert (result.forms_with_temporaries, result.temporaries) == (2, (1, 0))

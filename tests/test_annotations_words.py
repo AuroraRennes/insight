@@ -13,6 +13,7 @@ from insight.annotations.words import (
     ValueWord,
     WordError,
     decode,
+    profile,
 )
 from tests.annotation_words import (
     SP,
@@ -31,8 +32,10 @@ from tests.annotation_words import (
     reg,
     st,
     t,
+    tox,
     v,
     value,
+    vt,
     x,
 )
 
@@ -104,3 +107,19 @@ def test_layout_errors(words, message):
     with pytest.raises(WordError) as error:
         decode(words)
     assert str(error.value) == message
+
+
+def test_profile():
+    words = [
+        reg(t(0), x(1)),  # T0 <- X1
+        ld(t(1), 0, 3),  # T1 <- M[S0 + (S0 << 3) .. +8]
+        index(0, shift=3),
+        reg(x(2), t(0), t(1)),
+        st(x(2), SP, 3, -8),
+        move(vt(0), v(1), 0, 0, 16),  # VT0 <- V1
+        tox(x(3), vt(0), SPT, 0, 8),  # X3 <- VT0[0:8] | SP's tag, not a temporary
+    ]
+    found = profile(words)
+    assert found.kinds == {"register": 2, "load": 1, "store": 1, "vector": 2}
+    assert found.extensions == {"INDEX": 1}
+    assert (found.x_temporaries, found.v_temporaries) == (2, 1)

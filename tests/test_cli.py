@@ -1,6 +1,8 @@
+from collections import Counter
+
 import pytest
 
-from insight.cli import main
+from insight.cli import main, words_line
 
 
 @pytest.mark.parametrize(("name", "code"), [("good", 0), ("bad", 1), ("old", 1), ("words", 0)])
@@ -26,3 +28,10 @@ def test_compare(capsys, annotation_elfs):
     # The fixtures differ in one block's store-exclusive (test_annotations_compare).
     assert main(["compare", str(annotation_elfs / "good.elf"), str(annotation_elfs / "words.elf")]) == 1
     assert "3 blocks, 13 spans compared (0 composed" in capsys.readouterr().out
+
+
+def test_words_line():
+    line = words_line(Counter(register=3, load=1), Counter(LO12=1), 4)
+    assert (
+        line == "5 words run (1.25 per instruction): 3 register, 1 load; 1 of them extension words (1 LO12)"
+    )
