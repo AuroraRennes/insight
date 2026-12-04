@@ -239,6 +239,14 @@ def test_replay_restarts_an_interrupted_syscall(traced: Path):
     assert not result.alarms
 
 
+def test_a_syscall_leaves_x0_clean():
+    """The kernel writes the syscall's result to X0: a pid read after a tagged argument is clean."""
+    replay = Replay({}, lambda _: [])
+    replay.state.x[0] = replay.state.x[1] = 1
+    replay.event(("Y", 172))  # getpid
+    assert (replay.state.x[0], replay.state.x[1]) == (0, 1)
+
+
 def test_words_run():
     """Each group's words, times its runs; the temporaries of the groups that use some."""
     # mov x1, x0; mov x2, x1; mov x3, x2; ret: one instruction, then a form over the other three.

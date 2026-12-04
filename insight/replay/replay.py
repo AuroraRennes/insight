@@ -605,13 +605,16 @@ class Replay:
         self.resumed = True
 
     def event(self, record: Record) -> None:
-        """One of KSight's events: a label sets the tags of a range, a move carries them along, and
-        a check before an output syscall raises an alarm when a checked byte is tagged."""
+        """One of KSight's events: a syscall leaves X0 clean, a label sets the tags of a range, a
+        move carries them along, and a check before an output syscall raises an alarm when a
+        checked byte is tagged."""
         kind = record[0]
         mem = self.state.mem
         if kind == "Y":
             self.result.syscalls += 1
             self.syscall = record[1]
+            # The kernel writes the result to X0: a count, a descriptor, an error, clean
+            self.state.x[0] = 0
             if self.syscall == SIGRETURN and self.frames:
                 self.sigreturn()
         elif kind == "L":
