@@ -54,7 +54,10 @@ GLOBAL = Sym("GLOBAL")
 
 
 class ReplayError(Exception):
-    """An audit mismatch or a block the replay cannot run: the replay stops."""
+    """An audit mismatch or a block the replay cannot run: the replay stops. alarms: those raised
+    before it stopped, when it had started."""
+
+    alarms: list[Alarm] | None = None
 
 
 class FatalFault(Exception):  # noqa: N818 (an outcome, not an error)
@@ -701,4 +704,8 @@ def replay_file(elf_path: Path, trace_path: Path) -> Result:
             raise ReplayError(str(issues[0]))
         blocks = {entry.address: read for entry, read in readers}
         replay = Replay(blocks, insns, elf_symbols(elf), word, readonly)
-        return replay.run(Stream(trace.records))
+        try:
+            return replay.run(Stream(trace.records))
+        except ReplayError as error:
+            error.alarms = replay.result.alarms
+            raise

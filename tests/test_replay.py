@@ -1,5 +1,6 @@
 import subprocess
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from insight.replay.trace import (
     FORMATS,
     HEADER,
     MAGIC,
+    Record,
     Stream,
     TraceError,
     TraceFile,
@@ -165,18 +167,27 @@ def test_replay_tiny(traced: Path):
     assert result.alarms == []
 
 
-def first_access_moved(trace_path: Path, out: Path) -> Path:
-    """The trace with its first access's address moved by 8."""
+def rewritten(trace_path: Path, out: Path, edit: Callable[[list[Record]], list[Record]]) -> Path:
+    """The trace with its records edited, written to out."""
     with TraceFile(trace_path) as trace:
         header = trace.header
-        records = list(trace.records)
-    i = next(k for k, record in enumerate(records) if record[0] == "A")
-    records[i] = (*records[i][:2], records[i][2] + 8, *records[i][3:])
+        records = edit(list(trace.records))
     data = HEADER.pack(MAGIC, 1, 0, header.chan, header.chan_size) + b"".join(
         record[0].encode() + FORMATS[ord(record[0])].pack(*record[1:]) for record in records
     )
     subprocess.run(["zstd", "-q", "-o", out], input=data, check=True)
     return out
+
+
+def first_access_moved(trace_path: Path, out: Path) -> Path:
+    """The trace with its first access's address moved by 8."""
+
+    def edit(records: list[Record]) -> list[Record]:
+        i = next(k for k, record in enumerate(records) if record[0] == "A")
+        records[i] = (*records[i][:2], records[i][2] + 8, *records[i][3:])
+        return records
+
+    return rewritten(trace_path, out, edit)
 
 
 def test_replay_stops_at_a_wrong_address(traced: Path, tmp_path: Path):
@@ -237,6 +248,20 @@ def test_replay_restarts_an_interrupted_syscall(traced: Path):
     result = replay_file(traced / "restart.elf", traced / "restart.trace")
     assert (result.signals, result.restarts, result.syscalls) == (1, 1, 8)
     assert not result.alarms
+
+
+def test_a_stopped_replay_keeps_its_alarms(traced: Path, tmp_path: Path):
+    """signal.s with its last block's registers dropped: the replay stops after the write's alarm,
+    and the error carries it."""
+
+    def edit(records: list[Record]) -> list[Record]:
+        del records[max(k for k, record in enumerate(records) if record[0] == "R")]
+        return records
+
+    trace = rewritten(traced / "signal.trace", tmp_path / "cut.trace", edit)
+    with pytest.raises(ReplayError, match="without its registers") as stopped:
+        replay_file(traced / "signal.elf", trace)
+    assert [(alarm.syscall, alarm.fd, alarm.tagged) for alarm in stopped.value.alarms or []] == [(64, 1, 8)]
 
 
 def test_a_syscall_leaves_x0_clean():

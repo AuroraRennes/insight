@@ -27,6 +27,9 @@ from insight.flips.forms import Corpus, add_file, load_corpus, save_corpus
 
 if TYPE_CHECKING:
     from collections import Counter
+    from typing import IO
+
+    from insight.replay.replay import Alarm
 
 DEFAULT_MAX_ISSUES = 50
 
@@ -182,6 +185,14 @@ def fliptest(path: Path, form: str | None, instances: int, aliases: int, jobs: i
     return 0 if not summary.failed else 1
 
 
+def write_alarms(out: IO[str], alarms: list[Alarm]) -> None:
+    for alarm in alarms:
+        out.write(
+            f"alarm: syscall {alarm.syscall} fd {alarm.fd}: {alarm.tagged} bytes tagged"
+            f" (first at {alarm.first:#x})\n"
+        )
+
+
 def replay(elf: Path, trace: Path) -> int:
     from insight.replay.replay import ReplayError, replay_file  # noqa: PLC0415
 
@@ -189,13 +200,10 @@ def replay(elf: Path, trace: Path) -> int:
     try:
         result = replay_file(elf, trace)
     except ReplayError as e:
+        write_alarms(out, e.alarms or [])
         out.write(f"{trace}: replay stopped: {e}\n")
         return 1
-    for alarm in result.alarms:
-        out.write(
-            f"alarm: syscall {alarm.syscall} fd {alarm.fd}: {alarm.tagged} bytes tagged"
-            f" (first at {alarm.first:#x})\n"
-        )
+    write_alarms(out, result.alarms)
     out.write(
         f"{trace}: {result.blocks} blocks, {result.instructions} instructions in {result.groups} groups,"
         f" {result.sends} sends, "
