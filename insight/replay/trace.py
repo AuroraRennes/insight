@@ -37,7 +37,7 @@ CHUNK = 1 << 20
 #     A  u64 pc, u64 addr, u8 size, u8 store  a memory access other than a send
 #     T  u32 x, u16 v[32], u64 tagged  the tag state at the B before it, where it changed (with
 #                                     flowsight-qemu's tagstate=on): bit i of x for Xi, bit b of
-#                                     v[i] for byte b of Vi, the tagged bytes of memory
+#                                     v[i] for byte b of Vi, the number of tagged bytes of memory
 # Keyed by the type byte's value, as the parser reads it.
 FORMATS: dict[int, struct.Struct] = {
     ord("B"): struct.Struct("<QI"),
