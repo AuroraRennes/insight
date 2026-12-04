@@ -38,5 +38,6 @@ uv run ty check
 uv run insight --help
 uv run insight check <elf>              # check the HBNG annotations of an executable
 uv run insight replay <elf> <trace>     # replay a flowsight-qemu trace: addresses and SP/FP audited, alarms
+                                        # a trace taken with tagstate=on is also checked tag by tag
 ```
 

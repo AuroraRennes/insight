@@ -57,6 +57,13 @@ def test_signal_delivery_record():
     assert list(parse_records([data])) == [("G", *fields)]
 
 
+def test_tag_state_record():
+    fields = (0b101, *range(32), 4096)
+    data = b"T" + (0b101).to_bytes(4, "little") + b"".join(v.to_bytes(2, "little") for v in range(32))
+    data += (4096).to_bytes(8, "little")
+    assert list(parse_records([data])) == [("T", *fields)]
+
+
 def test_a_cut_record_is_dropped():
     data = b"S" + (7).to_bytes(8, "little") + b"S" + (8).to_bytes(4, "little")
     assert list(parse_records([data])) == [("S", 7)]
@@ -120,6 +127,7 @@ def test_clean_memory_allocates_no_page():
     shadow.fill(0x2000, 0x3000, 0)
     assert shadow.pages == {}
     assert shadow.get(0x1000) == 0
+    assert shadow.tagged == 0
 
 
 def test_fill_and_count_across_pages():
@@ -130,6 +138,11 @@ def test_fill_and_count_across_pages():
     assert shadow.count(0, 0x100) == (0, None)
     shadow.fill(PAGE - 0x10, 0x10, 0)
     assert shadow.count(PAGE - 0x40, 0x80) == (0x10, PAGE)
+    assert shadow.tagged == 0x10
+    shadow.set(PAGE, 0)
+    shadow.set(PAGE, 0)
+    shadow.set(0, 1)
+    assert shadow.tagged == 0x10
 
 
 def test_move_copies_the_tags():
@@ -194,6 +207,33 @@ def test_replay_stops_at_a_wrong_address(traced: Path, tmp_path: Path):
     """The same trace with the store's address moved by 8: the audit stops the replay there."""
     with pytest.raises(ReplayError, match="addresses differ"):
         replay_file(traced / "tiny.elf", first_access_moved(traced / "tiny.trace", tmp_path / "wrong.trace"))
+
+
+def with_tag_state(trace_path: Path, out: Path, x: int) -> Path:
+    """The trace with a tag state record after each block's registers: x the X tags, the rest clean."""
+
+    def edit(records: list[Record]) -> list[Record]:
+        state = ("T", x, *[0] * 32, 0)
+        return [new for record in records for new in ([record, state] if record[0] == "R" else [record])]
+
+    return rewritten(trace_path, out, edit)
+
+
+def test_replay_checks_the_tag_state(traced: Path, tmp_path: Path):
+    """tiny has no source: the replay never holds a tag flowsight-qemu has not, whatever it holds;
+    a state with X1 tagged is a superset, so the replay goes on."""
+    trace = with_tag_state(traced / "tiny.trace", tmp_path / "clean.trace", 0)
+    assert replay_file(traced / "tiny.elf", trace).blocks == 1
+    trace = with_tag_state(traced / "tiny.trace", tmp_path / "x1.trace", 0b10)
+    assert replay_file(traced / "tiny.elf", trace).blocks == 1
+
+
+def test_replay_stops_at_a_tag_flowsight_qemu_has_not(traced: Path, tmp_path: Path):
+    """signal reads its secret: claimed clean everywhere, the first tag the replay holds stops it."""
+    trace = with_tag_state(traced / "signal.trace", tmp_path / "clean.trace", 0)
+    with pytest.raises(ReplayError, match="a tag flowsight-qemu has not") as stopped:
+        replay_file(traced / "signal.elf", trace)
+    assert stopped.value.alarms == []  # stopped before its write
 
 
 def test_replay_block_forms(traced: Path):

@@ -21,6 +21,7 @@ class Shadow:
 
     def __init__(self) -> None:
         self.pages: dict[int, bytearray] = {}
+        self.tagged = 0  # tagged bytes
 
     def get(self, addr: int) -> int:
         page = self.pages.get(addr >> 12)
@@ -32,9 +33,16 @@ class Shadow:
             if not tag:
                 return
             page = self.pages[addr >> 12] = bytearray(PAGE)
-        page[addr & (PAGE - 1)] = tag
+        i = addr & (PAGE - 1)
+        self.tagged += (tag != 0) - (page[i] != 0)
+        page[i] = tag
 
     def fill(self, addr: int, length: int, tag: int) -> None:
+        if addr + length > MASK64 + 1:  # wraps around the address space
+            head = MASK64 + 1 - addr
+            self.fill(addr, head, tag)
+            self.fill(0, length - head, tag)
+            return
         end = addr + length
         while addr < end:
             n = min(end, (addr | (PAGE - 1)) + 1) - addr
@@ -43,6 +51,7 @@ class Shadow:
                 page = self.pages[addr >> 12] = bytearray(PAGE)
             if page is not None:
                 start = addr & (PAGE - 1)
+                self.tagged += (n if tag else 0) - (n - page[start : start + n].count(0))
                 page[start : start + n] = bytes([tag]) * n
             addr += n
 

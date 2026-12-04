@@ -75,21 +75,6 @@ def tag_or(pages: dict[int, bytearray], a: int, n: int) -> int:
     return tag
 
 
-def tag_fill(pages: dict[int, bytearray], a: int, n: int, tag: int) -> None:
-    """n bytes from a get tag; a clean page with no tagged byte stays unallocated."""
-    o = a & 0xFFF
-    if o + n <= PAGE:
-        page = pages.get(a >> 12)
-        if page is None:
-            if not tag:
-                return
-            page = pages[a >> 12] = bytearray(PAGE)
-        page[o : o + n] = bytes((tag,)) * n
-        return
-    for i in range(n):
-        tag_fill(pages, (a + i) & MASK, 1, tag)
-
-
 @dataclass(frozen=True)
 class Runs:
     """The memory bytes of a group as runs of consecutive bytes, one or more per address term:
@@ -154,13 +139,14 @@ def segments(offsets: Sequence[int]) -> list[tuple[int, int]]:
 
 
 class ApplySource:
-    """apply(a, sp, fp, s, x, v, pages, mset) -> (sp, fp): a is where's starts, x and v the register
-    tags, pages and mset the shadow memory's pages and byte setter. Every source is read into a
-    local first, then the writes, the bytes of a run that share their sources in one fill."""
+    """apply(a, sp, fp, s, x, v, pages, mset, mfill) -> (sp, fp): a is where's starts, x and v the
+    register tags, pages, mset and mfill the shadow memory's pages, byte setter and range filler.
+    Every source is read into a local first, then the writes, the bytes of a run that share their
+    sources in one fill."""
 
     def __init__(self, form: Transfer, runs: Runs) -> None:
         self.runs = runs
-        self.lines = ["def apply(a, sp, fp, s, x, v, pages, mset):"]
+        self.lines = ["def apply(a, sp, fp, s, x, v, pages, mset, mfill):"]
         if runs.runs:
             self.lines.append(f"    {', '.join(f'a{r}' for r in range(len(runs.runs)))}, = a")
         self.names: dict[object, str] = {}
@@ -219,9 +205,7 @@ class ApplySource:
             while j < len(offs) and offs[j] == offs[j - 1] + 1 and by_off[offs[j]] == by_off[offs[k]]:
                 j += 1
             tag, at = by_off[offs[k]], self.byte(r, offs[k])
-            self.lines.append(
-                f"    mset({at}, {tag})" if j == k + 1 else f"    tag_fill(pages, {at}, {j - k}, {tag})"
-            )
+            self.lines.append(f"    mset({at}, {tag})" if j == k + 1 else f"    mfill({at}, {j - k}, {tag})")
             k = j
 
     def __str__(self) -> str:
@@ -231,7 +215,7 @@ class ApplySource:
 def generate(form: Transfer, mems: Sequence[Term]) -> tuple[Callable, Callable]:
     """(where, apply) for a paired form whose memory bytes are mems."""
     runs = runs_of(mems)
-    namespace: dict[str, Any] = {"ZERO_PAGE": ZERO_PAGE, "tag_or": tag_or, "tag_fill": tag_fill}
+    namespace: dict[str, Any] = {"ZERO_PAGE": ZERO_PAGE, "tag_or": tag_or}
     source = f"{where_source(runs)}\n\n{ApplySource(form, runs)}"
     exec(compile(source, "<group>", "exec"), namespace)  # noqa: S102 (code generated from the form)
     return namespace["where"], namespace["apply"]

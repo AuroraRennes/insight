@@ -7,8 +7,8 @@ import pytest
 from insight.dsl.locations import Mem
 from insight.dsl.syntax import parse
 from insight.dsl.terms import MASK
-from insight.replay.codegen import generate, runs_of, tag_fill, tag_or
-from insight.replay.state import PAGE, State
+from insight.replay.codegen import generate, runs_of, tag_or
+from insight.replay.state import PAGE, Shadow, State
 
 FORMS = [
     "X0 <- M[S0 + 3 .. +4]",
@@ -84,7 +84,7 @@ def test_generated_code_matches_the_forms(text: str):
             runs, starts = where(sp, fp, sent)
             assert {(start + i) & MASK for start, n in runs for i in range(n)} == named
             actual.sp, actual.fp = apply(
-                starts, sp, fp, sent, actual.x, actual.v, actual.mem.pages, actual.mem.set
+                starts, sp, fp, sent, actual.x, actual.v, actual.mem.pages, actual.mem.set, actual.mem.fill
             )
             assert snapshot(actual) == snapshot(expected), (text, hex(s0), hex(s1))
 
@@ -95,12 +95,10 @@ def test_runs_join_consecutive_bytes_of_one_base():
     assert sorted((const, n) for _, const, n in runs.runs) == [(0, 2), (0, 8), (16, 4)]  # srcs is a set
 
 
-def test_tag_or_and_fill_across_a_page():
-    pages: dict[int, bytearray] = {}
-    tag_fill(pages, PAGE - 3, 6, 0)
-    assert pages == {}  # clean bytes allocate nothing
-    tag_fill(pages, PAGE - 3, 6, 4)
-    assert sorted(pages) == [0, 1]
+def test_tag_or_across_a_page():
+    shadow = Shadow()
+    shadow.fill(PAGE - 3, 6, 4)
+    pages = shadow.pages
     assert tag_or(pages, PAGE - 1, 2) == 4
     assert tag_or(pages, PAGE + 3, 4) == 0
     assert tag_or(pages, 7 * PAGE, 8) == 0

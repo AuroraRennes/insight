@@ -251,6 +251,10 @@ class Replay:
         self.alarm_syscall = -1  # index of the syscall the last alarm belongs to
         self.runs: dict[int, int] = {}  # times each group with words was applied, by address
         self.resumed = False  # an rt_sigreturn just restored the interrupted block
+        # flowsight-qemu's tag state from the trace's last T record (tagstate=on), checked at every
+        # block: X tags as bits, each V register's byte tags as bits, the tagged bytes of memory
+        self.expected: tuple[int, tuple[int, ...], int] | None = None
+        self.last_tb = 0  # the block that ran before this one
 
     # Messages
     # \_________
@@ -331,6 +335,13 @@ class Replay:
             msg = f"block record at {pc:#x} without its registers"
             raise self.fail(msg)
         _, sp, fp = regs
+        head = stream.peek()
+        if head is not None and head[0] == "T":
+            stream.next()
+            self.expected = (head[1], head[2:34], head[34])
+        if self.tracking and self.expected is not None:
+            self.check_tags(pc, self.expected)
+        self.last_tb = pc
         if not self.tracking:
             if pc not in self.blocks or len(stream.sends) < 2:
                 self.skip(stream, n)
@@ -349,6 +360,30 @@ class Replay:
             self.drain_events(stream)
             if self.current is not None:
                 i = self.follow(stream, self.current, i, n)
+
+    def check_tags(self, pc: int, expected: tuple[int, tuple[int, ...], int]) -> None:
+        """The tag state at the block entered at pc, after the one before it, against
+        flowsight-qemu's: the first tag the replay has and flowsight-qemu has not stops the replay,
+        naming that block. One-sided: flowsight-qemu ORs whole V registers where the annotations
+        follow bytes (narrowing, permutations, lane moves), so it may hold more; memory is compared
+        by its tagged bytes, more here than there."""
+        x, v, tagged = expected
+        state = self.state
+        mine_x = sum(1 << i for i in range(31) if state.x[i])
+        mine_v = tuple(sum(1 << b for b in range(16) if state.v[n][b]) for n in range(32))
+        extra_v = [n for n in range(32) if mine_v[n] & ~v[n]]
+        if not mine_x & ~x and not extra_v and state.mem.tagged <= tagged:
+            return
+        head = (
+            f"a tag flowsight-qemu has not, entering {self.where(pc)},"
+            f" after the block at {self.where(self.last_tb)} (replay / qemu):"
+        )
+        lines = [head]
+        lines += [f"  X{i}: 1 / 0" for i in range(31) if (mine_x & ~x) >> i & 1]
+        lines += [f"  V{n} bytes: {mine_v[n]:#06x} / {v[n]:#06x}" for n in extra_v]
+        if state.mem.tagged > tagged:
+            lines.append(f"  tagged memory bytes: {state.mem.tagged} / {tagged}")
+        raise self.fail("\n".join(lines))
 
     def follow(self, stream: Stream, cur: Instance, i: int, n: int) -> int:
         """The block's instructions from the i-th of the n, as long as it is the current one (a
@@ -483,7 +518,15 @@ class Replay:
             raise self.fail(msg, group)
         state = self.state
         state.sp, state.fp = group.apply(
-            run.addrs, state.sp, state.fp, cur.sent, state.x, state.v, state.mem.pages, state.mem.set
+            run.addrs,
+            state.sp,
+            state.fp,
+            cur.sent,
+            state.x,
+            state.v,
+            state.mem.pages,
+            state.mem.set,
+            state.mem.fill,
         )
         self.result.groups += 1
         if group.profile is not None:
@@ -506,7 +549,15 @@ class Replay:
             msg = f"unsupported instruction run at {self.where(group.address)}: {group.unsupported}"
             raise self.fail(msg, group)
         state.sp, state.fp = group.apply(
-            addrs, state.sp, state.fp, sent, state.x, state.v, state.mem.pages, state.mem.set
+            addrs,
+            state.sp,
+            state.fp,
+            sent,
+            state.x,
+            state.v,
+            state.mem.pages,
+            state.mem.set,
+            state.mem.fill,
         )
         self.result.groups += 1
         if group.profile is not None:
