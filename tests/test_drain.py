@@ -1,9 +1,12 @@
+import struct
+
 import pytest
 
-from insight.annotations.framing import Entry
+from insight.annotations.framing import Entry, table_entries
 from insight.cli import main
 from insight.drain.drain import Drain, Table
 from insight.drain.events import OUTSIDE, Event, Kind
+from insight.drain.testbench import image, write
 
 # The program of the post-link step's test: _start (untracked) branches to f, two instructions
 # running into loop (3 instructions ending in b.lt, run 10 times), then call (bl g, one send),
@@ -130,3 +133,28 @@ def test_the_walk_of_traced_programs_matches_qemu(name, traced, capsys):
     out = capsys.readouterr().out
     assert "blocks: the walk matches" in out
     assert "sends: the walk matches" in out
+
+
+def test_the_testbench_image_reads_back(tmp_path):
+    entries = [*SYSCALL, Entry(0x3000, 0x40, 3, (0, 1, 1), waypoint=True)]
+    data, size, index_base = image(table(entries))
+    assert [entry for _, entry in table_entries(data[:size])] == entries
+    assert index_base % 8 == 0
+    records = [struct.unpack_from("<II", data, index_base + 8 * k) for k in range(len(entries))]
+    for address, offset in records:
+        assert table_entries(data[offset:size])[0][1].address == address
+
+    events = [at(0x1000), Event(Kind.EXCEPTION, 2, 0, 0x1008), at(0x1008), branch("E", 0x3000)]
+    write(tmp_path / "case", table(entries), events)
+
+    def read(name: str) -> list[int]:
+        return [int(line, 16) for line in (tmp_path / f"case.{name}.hex").read_text().split()]
+
+    assert read("config") == [size, index_base, 4, 1, 0x10000, 0x10008]
+    assert read("visits") == [0x1000, 0x1010, 0x3000]
+    assert read("sends") == [0x1000, 0x1008]
+
+
+def test_the_testbench_needs_sends_in_order():
+    with pytest.raises(ValueError, match="not in instruction order"):
+        image(table([Entry(0x1000, 0, 3, (2, 0))]))

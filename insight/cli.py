@@ -107,6 +107,12 @@ def arguments() -> argparse.ArgumentParser:
     drain.add_argument("elf", type=Path, help="the post-linked HBNG executable that was traced")
     drain.add_argument("trace", type=Path, help="its flowsight-qemu trace (zstd-compressed)")
     drain.add_argument("-o", "--output", type=Path, help="also write the events, 8 bytes each, little-endian")
+    drain.add_argument(
+        "--testbench",
+        type=Path,
+        metavar="PREFIX",
+        help="also write the drain testbench's inputs and expected walk to PREFIX.<name>.hex",
+    )
     return parser
 
 
@@ -276,6 +282,10 @@ def drain(args: argparse.Namespace) -> int:
         events = synth.run(trace.records)
     if args.output is not None:
         write_events(events, args.output, hex_lines=False)
+    if args.testbench is not None:
+        from insight.drain.testbench import write  # noqa: PLC0415
+
+        write(args.testbench, table, events)
     walk = Drain(table)
     walk.run(events)
     with TraceFile(args.trace) as trace:
