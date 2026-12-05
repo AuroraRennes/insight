@@ -339,7 +339,10 @@ class Replay:
         if head is not None and head[0] == "T":
             stream.next()
             self.expected = (head[1], head[2:34], head[34])
-        if self.tracking and self.expected is not None:
+        # Inside a block form, the replay's state is still the form's entry state: compared again
+        # at the first block entered between forms.
+        in_form = self.current is not None and self.current.form is not None
+        if self.tracking and self.expected is not None and not in_form:
             self.check_tags(pc, self.expected)
         self.last_tb = pc
         if not self.tracking:
