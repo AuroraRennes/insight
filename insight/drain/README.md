@@ -9,6 +9,7 @@ the reference its RTL is checked against; the drain's measures what the hardware
 - `synth.py`: the events a flowsight-qemu trace would give, without a board
 - `table.py`: the block table, what both drains offer (`Drain`: `feed`, `run`, `taken`, `reports`), and what QEMU ran by it
 - `sequential.py`: the sequential drain, walking the events through the table a block at a time
+- `pipelined.py`: the pipelined drain's tables, the rank map and one run record per entry
 
 ```bash
 uv run insight compact decode.opencsd --range <low> <high> [--base <bias>] [-o events.bin | -o events.hex --hex] [--print N]
