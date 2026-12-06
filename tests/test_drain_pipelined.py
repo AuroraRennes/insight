@@ -3,6 +3,7 @@ import struct
 import pytest
 
 from insight.annotations.framing import Entry
+from insight.cli import main
 from insight.drain.cycles import Cost, Design, simulate, walks
 from insight.drain.events import OUTSIDE, Event, Kind
 from insight.drain.pipelined import (
@@ -17,6 +18,7 @@ from insight.drain.pipelined import (
     runs,
 )
 from insight.drain.sequential import SequentialDrain
+from insight.drain.testbench import NO_STOP, encode_item, write
 from tests.test_drain_sequential import CALL, ENTRIES, LOOP, NORETURN, STOP, SYSCALL, F, G, at, branch, table
 
 # The tables
@@ -196,3 +198,31 @@ def test_the_costs_of_a_walk():
         (0, 0, 0, True, False),  # the return: the saved spot
         (1, 1, 0, False, True),  # the rest of the block and the next, then the branch's lookup
     ]
+
+
+# The testbench files and the command
+
+
+def test_the_testbench_writes_the_pipelined_drain_s_files(tmp_path):
+    events = [at(0x1000), Event(Kind.EXCEPTION, 2, 0, 0x1008), at(0x1008), branch("E", 0x2000)]
+    write(tmp_path / "case", table(SYSCALL), events)
+
+    def read(name: str) -> list[int]:
+        return [int(line, 16) for line in (tmp_path / f"case.{name}.hex").read_text().split()]
+
+    assert read("pipe") == [0x1000, 0x401, 17, 3, 2, 0]  # 0x1000 to 0x2004: 1025 instructions
+    assert read("counts")[:2] == [0, 2]
+    assert read("runs") == [1 | 2 << 6, 0, 0]
+    assert read("items") == [
+        encode_item(Item(0, 0, 1, stop=2)),
+        encode_item(Item(0, 1, 1, start=2, resumed=True)),
+    ]
+    assert encode_item(Item(5, 7, 3)) == (5 << 96) | (7 << 64) | (3 << 32) | (NO_STOP << 16)
+
+
+@pytest.mark.parametrize("name", ["tiny", "forms", "signal", "fault"])
+def test_the_pipelined_walk_of_traced_programs_matches_qemu(name, traced, capsys):
+    assert main(["drain", str(traced / f"{name}.elf"), str(traced / f"{name}.trace"), "--pipe"]) == 0
+    out = capsys.readouterr().out
+    assert "pipe blocks: the walk matches" in out
+    assert "pipe sends: the walk matches" in out

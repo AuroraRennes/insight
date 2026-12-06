@@ -29,7 +29,8 @@ if TYPE_CHECKING:
     from collections import Counter
     from typing import IO
 
-    from insight.drain.table import Drain
+    from insight.drain.events import Event
+    from insight.drain.table import Drain, Table
     from insight.replay.replay import Alarm
 
 DEFAULT_MAX_ISSUES = 50
@@ -113,6 +114,11 @@ def arguments() -> argparse.ArgumentParser:
         type=Path,
         metavar="PREFIX",
         help="also write the drain testbench's inputs and expected walk to PREFIX.<name>.hex",
+    )
+    drain.add_argument(
+        "--pipe",
+        action="store_true",
+        help="also walk the pipelined drain's tables, check its items against QEMU and model its cycles",
     )
     return parser
 
@@ -308,6 +314,8 @@ def drain(args: argparse.Namespace) -> int:
         f"target cache hits {hits}; {len(walk.reports)} reports\n"
     )
     ok = matches("", walk, visits, sends)
+    if args.pipe:
+        ok = pipe(table, events, visits, sends) and ok
     return 0 if ok else 1
 
 
@@ -328,6 +336,31 @@ def matches(label: str, walk: Drain, visits: list[int], sends: list[int]) -> boo
             f"{label}{name}: the walk has {len(got)}, QEMU ran {len(expected)}; first difference at {k}: "
             f"{got[k] if k < len(got) else None!r:} against {expected[k] if k < len(expected) else None!r}\n"
         )
+    return ok
+
+
+def pipe(table: Table, events: list[Event], visits: list[int], sends: list[int]) -> bool:
+    """The pipelined drain's walk of events, checked against what QEMU ran, and its modelled cycles."""
+    from insight.drain.cycles import Design, simulate, walks  # noqa: PLC0415
+    from insight.drain.pipelined import PipelinedDrain, Tables  # noqa: PLC0415
+
+    out = sys.stdout
+    tables = Tables(table)
+    walk = PipelinedDrain(tables)
+    costs = walks(events, walk)
+    n = max(len(events), 1)
+    reads = ", ".join(f"{walk.reads[name] / n:.3f} {name}" for name in ("rank", "records", "table"))
+    sizes = ", ".join(f"{value} {name}" for name, value in tables.sizes().items())
+    out.write(
+        f"pipe: {len(walk.items)} items; per event {reads} reads; {sizes}; {len(walk.reports)} reports\n"
+    )
+    ok = matches("pipe ", walk, visits, sends)
+    for design in (
+        Design(),
+        Design(rank_latency=5, record_latency=3),
+        Design(rank_latency=5, record_latency=3, walkers=12),
+    ):
+        out.write(f"pipe model: {simulate(costs, design).per_event:.2f} cycles per event, {design.label()}\n")
     return ok
 
 

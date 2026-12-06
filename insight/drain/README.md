@@ -11,10 +11,11 @@ the reference its RTL is checked against; the drain's measures what the hardware
 - `sequential.py`: the sequential drain, walking the events through the table a block at a time
 - `pipelined.py`: the pipelined drain's tables (the rank map and one run record per entry) and its walk, an item per event
 - `cycles.py`: a cycle model of the pipelined drain over each event's reads
+- `testbench.py`: the RTL testbenches' inputs and expected outputs, for both drains
 
 ```bash
 uv run insight compact decode.opencsd --range <low> <high> [--base <bias>] [-o events.bin | -o events.hex --hex] [--print N]
-uv run insight drain <elf> <trace> [-o events.bin]
+uv run insight drain <elf> <trace> [-o events.bin] [--testbench PREFIX] [--pipe]
 ```
 
 `compact` reads a `trc_pkt_lister` listing of one core (`--trace-id`, 0x10 by default). Its output is one
@@ -24,6 +25,8 @@ little-endian 64-bit word per event, or with `--hex` one 16-digit hex word per l
 `drain` makes the events of a flowsight-qemu trace of a post-linked HBNG executable, walks them, and checks the walk
 against what QEMU ran: the same blocks started in the same order, the same sends. It prints the counts the hardware
 is sized from: blocks and table lookups per event, and the hit rate of a direct-mapped cache of branch targets.
+With `--pipe` it also walks the pipelined drain's tables, checks that its items cover what QEMU ran, and prints the
+reads per event, the tables' sizes and the modelled cycles per event for a few designs.
 
 ## What the trace must look like
 
