@@ -6,15 +6,15 @@ import struct
 from typing import TYPE_CHECKING
 
 from insight.annotations.framing import ENTRY_ALIGN, WAYPOINT_BIT
-from insight.drain.drain import Drain
+from insight.drain.sequential import SequentialDrain
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
 
     from insight.annotations.framing import Entry
-    from insight.drain.drain import Table
     from insight.drain.events import Event
+    from insight.drain.table import Table
 
 INDEX_ALIGN = 8
 
@@ -50,7 +50,7 @@ def image(table: Table) -> tuple[bytes, int, int]:
     return entries + bytes(index_base - len(entries)) + index, len(entries), index_base
 
 
-def write(prefix: Path, table: Table, events: Iterable[Event]) -> Drain:
+def write(prefix: Path, table: Table, events: Iterable[Event]) -> SequentialDrain:
     """Writes <prefix>.<name>.hex for each input and expected output, and returns the model's walk.
 
     - config: the table's size, the index's offset and record count, the number of untracked
@@ -61,7 +61,7 @@ def write(prefix: Path, table: Table, events: Iterable[Event]) -> Drain:
     - expect: the model's reports, lookups, signals and untracked atoms."""
     events = list(events)
     data, table_size, index_base = image(table)
-    drain = Drain(table)
+    drain = SequentialDrain(table)
     drain.run(events)
 
     def lines(name: str, values: Iterable[int], digits: int = 8) -> None:

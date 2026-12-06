@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from collections import Counter
     from typing import IO
 
+    from insight.drain.table import Drain
     from insight.replay.replay import Alarm
 
 DEFAULT_MAX_ISSUES = 50
@@ -269,8 +270,9 @@ def compact(args: argparse.Namespace) -> int:
 
 def drain(args: argparse.Namespace) -> int:
     from insight.drain.compactor import write_events  # noqa: PLC0415
-    from insight.drain.drain import CACHE_SIZES, Drain, Table, executed  # noqa: PLC0415
+    from insight.drain.sequential import CACHE_SIZES, SequentialDrain  # noqa: PLC0415
     from insight.drain.synth import Code, Synth, runs  # noqa: PLC0415
+    from insight.drain.table import Table, executed  # noqa: PLC0415
     from insight.replay.trace import TraceFile  # noqa: PLC0415
 
     out = sys.stdout
@@ -286,7 +288,7 @@ def drain(args: argparse.Namespace) -> int:
         from insight.drain.testbench import write  # noqa: PLC0415
 
         write(args.testbench, table, events)
-    walk = Drain(table)
+    walk = SequentialDrain(table)
     walk.run(events)
     with TraceFile(args.trace) as trace:
         visits, sends = executed(table, runs(trace.records))
@@ -305,10 +307,17 @@ def drain(args: argparse.Namespace) -> int:
         f"{d['lookups'] / max(len(events), 1):.2f} lookups per event; "
         f"target cache hits {hits}; {len(walk.reports)} reports\n"
     )
+    ok = matches("", walk, visits, sends)
+    return 0 if ok else 1
+
+
+def matches(label: str, walk: Drain, visits: list[int], sends: list[int]) -> bool:
+    """Whether a drain's walk took the blocks and sends QEMU ran, without reports; says where it differs."""
+    out = sys.stdout
     ok = not walk.reports
-    for name, got, expected in (("blocks", walk.visits, visits), ("sends", walk.sends, sends)):
+    for name, got, expected in zip(("blocks", "sends"), walk.taken(), (visits, sends), strict=True):
         if got == expected:
-            out.write(f"{name}: the walk matches the {len(expected)} QEMU ran\n")
+            out.write(f"{label}{name}: the walk matches the {len(expected)} QEMU ran\n")
             continue
         ok = False
         k = next(
@@ -316,10 +325,10 @@ def drain(args: argparse.Namespace) -> int:
             min(len(got), len(expected)),
         )
         out.write(
-            f"{name}: the walk has {len(got)}, QEMU ran {len(expected)}; first difference at {k}: "
+            f"{label}{name}: the walk has {len(got)}, QEMU ran {len(expected)}; first difference at {k}: "
             f"{got[k] if k < len(got) else None!r:} against {expected[k] if k < len(expected) else None!r}\n"
         )
-    return 0 if ok else 1
+    return ok
 
 
 def compare(text: Path, binary: Path, max_issues: int) -> int:

@@ -4,8 +4,9 @@ import pytest
 
 from insight.annotations.framing import Entry, table_entries
 from insight.cli import main
-from insight.drain.drain import Drain, Table
 from insight.drain.events import OUTSIDE, Event, Kind
+from insight.drain.sequential import SequentialDrain
+from insight.drain.table import Table
 from insight.drain.testbench import image, write
 
 # The program of the post-link step's test: _start (untracked) branches to f, two instructions
@@ -34,8 +35,8 @@ def at(address: int) -> Event:
     return Event(Kind.BRANCH, 0, 0, address)
 
 
-def walk(*events: Event, entries=ENTRIES) -> Drain:
-    drain = Drain(table(entries))
+def walk(*events: Event, entries=ENTRIES) -> SequentialDrain:
+    drain = SequentialDrain(table(entries))
     drain.run(events)
     return drain
 
@@ -84,7 +85,7 @@ def test_an_exception_at_the_end_of_a_block_does_not_enter_the_next():
 
 def test_a_signal_handler_returns_where_the_signal_interrupted():
     entries = [*SYSCALL, Entry(0x3000, 0, 2, (1,), waypoint=True)]
-    drain = Drain(table(entries, skips=[(0x4000, 0x4008)]))
+    drain = SequentialDrain(table(entries, skips=[(0x4000, 0x4008)]))
     drain.run(
         [
             at(0x1000),

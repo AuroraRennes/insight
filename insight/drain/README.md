@@ -7,7 +7,8 @@ the reference its RTL is checked against; the drain's measures what the hardware
 - `events.py`: the event format, encoded and decoded
 - `compactor.py`: ETMv4 packets into events
 - `synth.py`: the events a flowsight-qemu trace would give, without a board
-- `drain.py`: the walk of the events through the table
+- `table.py`: the block table, what both drains offer (`Drain`: `feed`, `run`, `taken`, `reports`), and what QEMU ran by it
+- `sequential.py`: the sequential drain, walking the events through the table a block at a time
 
 ```bash
 uv run insight compact decode.opencsd --range <low> <high> [--base <bias>] [-o events.bin | -o events.hex --hex] [--print N]
