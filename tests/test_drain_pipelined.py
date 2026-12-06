@@ -3,6 +3,7 @@ import struct
 import pytest
 
 from insight.annotations.framing import Entry
+from insight.drain.cycles import Cost, Design, simulate, walks
 from insight.drain.events import OUTSIDE, Event, Kind
 from insight.drain.pipelined import (
     RANK_HEADER,
@@ -154,3 +155,44 @@ def test_an_exception_cuts_the_item_and_the_return_resumes_it():
     pipe.run([at(0x1000), Event(Kind.EXCEPTION, 2, 0, 0x1008), at(0x1008), branch("E", 0x2000)])
     assert pipe.items == [Item(0, 0, 1, stop=2), Item(0, 1, 1, start=2, resumed=True)]
     assert pipe.reads["table"] == 2  # the cut block's index record and entry
+
+
+# The cycle model
+
+
+def test_one_walker_waits_for_each_walk():
+    costs = [Cost(records=1, lookups=0, table=0, serial=False, carried=False)] * 100
+    result = simulate(costs, Design(rank_latency=3, record_latency=2, walkers=1))
+    assert result.cycles == 100 * (3 + 2)
+
+
+def test_enough_walkers_take_one_event_a_cycle():
+    costs = [Cost(records=2, lookups=0, table=0, serial=False, carried=False)] * 1000
+    result = simulate(costs, Design(rank_latency=3, record_latency=2, walkers=8))
+    assert result.cycles == 1000 - 1 + 3 + 2 + 2  # the last event's walk ends 7 cycles after it enters
+    assert result.record_reads == 2000
+
+
+def test_the_record_ports_bound_the_rate():
+    costs = [Cost(records=4, lookups=0, table=0, serial=False, carried=False)] * 1000
+    result = simulate(costs, Design(walkers=16, record_ports=2))
+    assert 1.99 < result.per_event < 2.05
+
+
+def test_a_serial_event_empties_the_pipeline():
+    walk = Cost(records=1, lookups=0, table=0, serial=False, carried=False)
+    exception = Cost(records=1, lookups=1, table=2, serial=True, carried=False)
+    design = Design(rank_latency=3, record_latency=2, table_read=40, serial=8)
+    alone = simulate([walk] * 10, design).cycles
+    assert simulate([walk] * 10 + [exception], design).cycles == alone + 8 + 3 + 2 + 2 * 40
+
+
+def test_the_costs_of_a_walk():
+    events = [at(0x1000), Event(Kind.EXCEPTION, 2, 0, 0x1008), at(0x1008), branch("E", 0x2000)]
+    costs = walks(events, PipelinedDrain(Tables(table(SYSCALL))))
+    assert [(c.records, c.lookups, c.table, c.serial, c.carried) for c in costs] == [
+        (0, 1, 0, True, False),  # at: a lookup
+        (1, 1, 2, True, False),  # the exception: rank, the run's record (the cut block starts it), the table
+        (0, 0, 0, True, False),  # the return: the saved spot
+        (1, 1, 0, False, True),  # the rest of the block and the next, then the branch's lookup
+    ]
