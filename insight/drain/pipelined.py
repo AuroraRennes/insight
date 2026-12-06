@@ -78,14 +78,23 @@ class Rank:
     def containing(self, address: int) -> int | None:
         """The last entry starting at or before address (address may be past its end, up to the end
         of the last block: an exception there has run the whole block)."""
+        split = self.split(address)
+        if split is None:
+            return None
+        k = split[0] - split[1]
+        return k if k >= 0 else None
+
+    def split(self, address: int) -> tuple[int, bool] | None:
+        """Where address falls: (the entry starting there, True) on a block boundary, the end of the
+        last block included; else (the entry it is inside, False)."""
         i, rest = divmod(address - self.base, INSTRUCTION_SIZE)
         if rest or not 0 <= i <= self.size:
             return None
         if i == self.size:
-            k = (self.counts[-1] + self.bits[-1].bit_count() if self.bits else 0) - 1
-        else:
-            k = self.starts_before(i) + self.starts(i) - 1
-        return k if k >= 0 else None
+            return (self.counts[-1] + self.bits[-1].bit_count() if self.bits else 0), True
+        if self.starts(i):
+            return self.starts_before(i), True
+        return self.starts_before(i) - 1, False
 
     def encode(self) -> bytes:
         return RANK_HEADER.pack(self.base, len(self.bits), 0) + b"".join(
@@ -160,34 +169,30 @@ class Item:
     first: int
     last: int
     sends: int
-    start: int = 0  # the first entry's first instruction: not 0 after a return into a block
-    resumed: bool = False  # the first entry was entered before: its start is not a new visit
-    stop: int | None = None  # where an exception cut the last entry
+    resumed: bool = False  # an exception cut the first entry: the item before took its visit and sends
 
 
 @dataclass(frozen=True)
 class Spot:
-    """Where execution is: an entry and an instruction in it, or untracked code (entry None)."""
+    """Where execution is: an entry, or untracked code (entry None) at address."""
 
     entry: int | None
-    offset: int = 0
-    taken: int = 0  # the entry's sends already counted
-    resumed: bool = False
+    resumed: bool = False  # an exception cut the entry, whose sends the item before took
+    taken: int = 0  # the entry's own sends, when resumed
     address: int = 0
 
 
 @dataclass
 class PipelinedDrain:
-    """Walks each event from its start, one run record per atom, and gives an item per event; reads
-    the table (the hardware's DDR4) only for a block an exception cuts."""
+    """Walks each event from its start, one run record per atom, and gives an item per event; a block
+    an exception cuts is taken whole, since it runs to its end before any other block."""
 
     tables: Tables
     where: Spot | None = None
-    resume: tuple[int, Spot | None] | None = None
-    interrupted: list[tuple[int, Spot | None]] = field(default_factory=list)
+    resume: tuple[int, Spot | None, bool] | None = None  # an exception's address, where, inside a block
     items: list[Item] = field(default_factory=list)
     reports: list[str] = field(default_factory=list)
-    reads: Counter[str] = field(default_factory=Counter)  # rank, records, table (DDR4 reads)
+    reads: Counter[str] = field(default_factory=Counter)  # rank lookups, run records
     stats: Counter[str] = field(default_factory=Counter)
 
     @property
@@ -200,10 +205,6 @@ class PipelinedDrain:
     def record(self, k: int) -> Run:
         self.reads["records"] += 1
         return self.tables.runs[k]
-
-    def entry(self, k: int) -> Entry:
-        self.reads["table"] += 2  # its index record, then the entry
-        return self.entries[k]
 
     def go(self, target: int) -> Spot | None:
         """A taken branch or a return from the kernel to target."""
@@ -257,67 +258,48 @@ class PipelinedDrain:
                 self.where = None
                 break
         if first is not None:
-            self.items.append(Item(first_entry, last, sends, first.offset, first.resumed))
+            self.items.append(Item(first_entry, last, sends, first.resumed))
 
     def exception(self, address: int) -> None:
         """Execution got to address, then left for the kernel."""
         spot = self.where
-        saved: Spot | None = spot
-        if spot is not None and spot.entry is None:
-            saved = Spot(None, address=address)
-        elif spot is not None and spot.entry is not None:
-            saved = self.cut(spot, spot.entry, address)
-        self.resume = (address, saved)
         self.where = None
+        if spot is None or spot.entry is None:
+            self.resume = (address, None if spot is None else Spot(None, address=address), False)
+            return
+        self.resume = self.cut(spot, spot.entry, address)
 
-    def cut(self, spot: Spot, k: int, address: int) -> Spot | None:
-        """The item from spot to address, inside the run from k; where execution resumes."""
+    def cut(self, spot: Spot, k: int, address: int) -> tuple[int, Spot | None, bool] | None:
+        """The item from spot to address, in the run from k, and where execution resumes."""
         self.reads["rank"] += 1
-        j = self.tables.rank.containing(address)
-        if j is not None and j > k:
-            previous = self.entries[j - 1]
-            if address == previous.end and not previous.waypoint:
-                j -= 1  # the end of the block before, which the walk reaches first
+        split = self.tables.rank.split(address)
         run = self.record(k)
-        entry = self.entry(j) if j is not None else None
-        low = None if entry is None else entry.address + INSTRUCTION_SIZE * (spot.offset if j == k else 0)
-        if (
-            j is None
-            or entry is None
-            or low is None
-            or not k <= j <= k + run.length
-            or not (low <= address < entry.end or (address == entry.end and not entry.waypoint))
-        ):
-            self.report(f"an exception at {address:#x}, outside the run from {self.entries[k].address:#x}")
-            return None
-        offset = (address - entry.address) // INSTRUCTION_SIZE
-        before = sum(index < offset for index in entry.sends)
-        sends = (run.sends - self.record(j).sends if j > k else 0) + before - spot.taken
-        self.items.append(Item(k, j, sends, spot.offset, spot.resumed, offset))
-        return Spot(j, offset, before, resumed=True)
-
-    def find(self, address: int) -> Spot | None:
-        self.reads["rank"] += 1
-        k = self.tables.rank.lookup(address)
-        if k is not None:
-            return Spot(k)
-        return Spot(None, address=address) if self.tables.table.skipped(address) else None
+        end = k + run.length  # the run's last entry
+        if split is not None:
+            j, boundary = split
+            ran = k < j <= end or (j == end + 1 and run.open)  # blocks k to j - 1, all in the run
+            if boundary and (ran or (j == k and not spot.resumed)):
+                if j > k:  # the blocks before j ran
+                    after = self.record(j).sends if j <= end else 0
+                    self.items.append(Item(k, j - 1, run.sends - after - spot.taken, spot.resumed))
+                return address, Spot(j) if j < len(self.entries) else None, False
+            if not boundary and k <= j <= end:  # inside j: it will run to its end
+                after = self.record(j + 1).sends if j < end else 0
+                own = (self.record(j).sends if j > k else run.sends) - after
+                self.items.append(Item(k, j, run.sends - after - spot.taken, spot.resumed))
+                return address, Spot(j, resumed=True, taken=own), True
+        self.report(f"an exception at {address:#x}, outside the run from {self.entries[k].address:#x}")
+        return None
 
     def reenter(self, address: int) -> None:
         """Execution is at address without a traced branch: back from the kernel, or a sync."""
-        if self.interrupted and self.interrupted[-1][0] == address:
-            _, spot = self.interrupted.pop()
-            self.where = spot if spot is not None else self.find(address)
-            self.resume = None
+        resume, self.resume = self.resume, None
+        if resume is not None and resume[0] == address:
+            _, spot, _ = resume
+            self.where = spot if spot is not None else self.go(address)
             return
-        if self.resume is not None:
-            resume, spot = self.resume
-            self.resume = None
-            if resume == address:
-                self.where = spot if spot is not None else self.find(address)
-                return
-            self.interrupted.append((resume, spot))
-            self.stats["signals"] += 1
+        if resume is not None and resume[2]:
+            self.report(f"the kernel returns to {address:#x}, not to {resume[0]:#x} in the block it cut")
         self.where = self.go(address)
 
     def feed(self, event: Event) -> None:
@@ -344,7 +326,7 @@ class PipelinedDrain:
         # though no event walks it; a block entered but never walked (the position lost) is in no item.
         visits, sends = expand(self.entries, self.items)
         spot = self.where
-        if spot is not None and spot.entry is not None and spot.offset == 0 and not spot.resumed:
+        if spot is not None and spot.entry is not None and not spot.resumed:
             visits.append(self.entries[spot.entry].address)
         return visits, sends
 
@@ -355,13 +337,8 @@ def expand(entries: list[Entry], items: Iterable[Item]) -> tuple[list[int], list
     visits: list[int] = []
     sends: list[int] = []
     for item in items:
-        for k in range(item.first, item.last + 1):
+        for k in range(item.first + item.resumed, item.last + 1):
             entry = entries[k]
-            low = item.start if k == item.first else 0
-            high = item.stop if k == item.last and item.stop is not None else entry.count
-            if low == 0 and not (k == item.first and item.resumed):
-                visits.append(entry.address)
-            sends += [
-                entry.address + INSTRUCTION_SIZE * index for index in entry.sends if low <= index < high
-            ]
+            visits.append(entry.address)
+            sends += [entry.address + INSTRUCTION_SIZE * index for index in entry.sends]
     return visits, sends

@@ -18,15 +18,12 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Cost:
-    """What one event's walk reads, and whether it can overlap the walks around it."""
+    """What one event's walk reads, and whether it waits for the walk before it."""
 
     records: int  # run records read
-    lookups: int  # rank lookups made for this event's own sake (a serial event's)
-    table: int  # reads of the table in the DDR4 (a block an exception cuts)
-    # It needs the walk's state (an exception, a return from the kernel, lost trace): the pipeline
-    # empties first and it runs alone.
-    serial: bool
-    # It starts where the previous walk ended (after ATOMS or a serial event), not at a traced address.
+    lookups: int  # rank lookups at an address from the trace, besides a walk's start
+    # It starts where the previous walk ended (ATOMS, an exception, a return from the kernel), not at
+    # the target of the BRANCH before it.
     carried: bool
     instructions: int = 0  # the instructions of the blocks the event's items cover
 
@@ -38,22 +35,20 @@ def walks(events: Iterable[Event], drain: PipelinedDrain) -> list[Cost]:
     from_trace = False  # the previous event was a BRANCH with atoms: this one starts at its target
     entries = drain.entries
     for event in events:
-        records, lookups, table = reads["records"], reads["rank"], reads["table"]
+        records, lookups = reads["records"], reads["rank"]
         items = len(drain.items)
         drain.feed(event)
-        instructions = 0
-        for item in drain.items[items:]:
-            instructions += sum(entries[k].count for k in range(item.first, item.last + 1)) - item.start
-            if item.stop is not None:
-                instructions -= entries[item.last].count - item.stop
+        instructions = sum(
+            entries[k].count
+            for item in drain.items[items:]
+            for k in range(item.first + item.resumed, item.last + 1)
+        )
         with_atoms = event.kind in {Kind.BRANCH, Kind.ATOMS} and event.count > 0
         costs.append(
             Cost(
                 records=reads["records"] - records,
-                lookups=reads["rank"] - lookups,
-                table=reads["table"] - table,
-                serial=not with_atoms,
-                carried=with_atoms and not from_trace,
+                lookups=0 if with_atoms else reads["rank"] - lookups,  # a walk's own is the next one's start
+                carried=not (with_atoms and from_trace),
                 instructions=instructions,
             )
         )
@@ -70,8 +65,6 @@ class Design:
     record_ports: int = 2  # run records read per cycle: both ports of the URAMs
     walkers: int = 8  # events walked at once, each a chain of record reads
     rotation: bool = True  # event n goes to walker n mod walkers (no reorder buffer), else the first free
-    table_read: int = 40  # cycles of a DDR4 read
-    serial: int = 8  # fixed cycles of a serial event
     instructions_per_cycle: float = 0.0  # the core's, per drain cycle; 0: events wait at the input
 
     def label(self) -> str:
@@ -111,23 +104,6 @@ class Machine:
         self.started = 0  # when the last event left the input queue (in order)
         self.result = Result()
 
-    def serial(self, cost: Cost, arrival: int) -> int:
-        """A serial event: after everything before it, alone."""
-        design = self.design
-        start = max(self.all_done, self.out, arrival, self.started)
-        done = (
-            start
-            + design.serial
-            + cost.lookups * design.rank_latency
-            + cost.records * design.record_latency
-            + cost.table * design.table_read
-        )
-        self.rank_free = max(self.rank_free, done)
-        self.walkers = [max(free, done) for free in self.walkers]  # keeps a heap a heap
-        self.last_done = self.all_done = self.out = done
-        self.result.lookups += cost.lookups
-        return start
-
     def walker(self) -> int:
         if self.design.rotation:
             self.turn = (self.turn + 1) % self.design.walkers
@@ -153,16 +129,18 @@ class Machine:
         return ready
 
     def walk(self, cost: Cost, arrival: int) -> int:
-        """An event walked by its walker: its lookup (unless it starts where the last walk ended),
-        then its records."""
+        """An event on its walker: its lookups (a walk's start, unless it starts where the last walk
+        ended), then, after the last walk when carried, its records."""
         walker = max(self.walker(), arrival, self.started)
-        if cost.carried:
-            start = ready = max(walker, self.last_done)
-        else:
+        lookups = cost.lookups if cost.carried else 1
+        start = ready = walker
+        if lookups:
             start = max(self.rank_free, walker)
-            self.rank_free = start + 1
-            ready = start + self.design.rank_latency
-            self.result.lookups += 1
+            self.rank_free = start + lookups
+            ready = start + lookups - 1 + self.design.rank_latency
+            self.result.lookups += lookups
+        if cost.carried:
+            ready = max(ready, self.last_done)
         done = self.chain(ready, cost.records)
         self.release(done)
         self.last_done = done
@@ -182,7 +160,7 @@ def simulate(costs: list[Cost], design: Design) -> Result:
     queue's peak; the queues are otherwise unbounded."""
     # Events enter in order, at most one a cycle; each takes a rank lookup (one a cycle, in order),
     # then its chain of run records on its walker, each read waiting for the one before; its item
-    # leaves in order, at most one a cycle. A serial event waits for everything before it. With
+    # leaves in order, at most one a cycle. A carried event's records wait for the walk before it. With
     # instructions_per_cycle, an event arrives once the core has run its instructions.
     machine = Machine(design)
     executed = 0  # instructions up to this event's end
@@ -192,8 +170,7 @@ def simulate(costs: list[Cost], design: Design) -> Result:
         executed += cost.instructions
         arrival = executed / design.instructions_per_cycle if design.instructions_per_cycle else 0.0
         arrivals.append(arrival)
-        step = machine.serial if cost.serial else machine.walk
-        machine.started = step(cost, math.ceil(arrival))
+        machine.started = machine.walk(cost, math.ceil(arrival))
         starts.append(machine.started)
         if n % 4096 == 0:
             machine.forget()

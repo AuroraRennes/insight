@@ -18,7 +18,7 @@ from insight.drain.pipelined import (
     runs,
 )
 from insight.drain.sequential import SequentialDrain
-from insight.drain.testbench import NO_STOP, encode_item, write
+from insight.drain.testbench import encode_item, write
 from tests.test_drain_sequential import CALL, ENTRIES, LOOP, NORETURN, STOP, SYSCALL, F, G, at, branch, table
 
 # The tables
@@ -99,15 +99,15 @@ CASES = {
         SYSCALL,
         [at(0x1000), Event(Kind.EXCEPTION, 2, 0, 0x1000), at(0x1000), branch("E", 0x2000)],
     ),
-    "a signal handler": (
+    "a signal handler between blocks": (
         SIGNAL,
         [
             at(0x1000),
-            Event(Kind.EXCEPTION, 2, 0, 0x1008),
+            Event(Kind.EXCEPTION, 2, 0, 0x1010),
             at(0x3000),  # the handler, not where the syscall returns
             branch("E", 0x4000),  # its ret, to the untracked restorer
             Event(Kind.EXCEPTION, 2, 0, 0x4008),  # rt_sigreturn
-            at(0x1008),
+            at(0x1010),
             branch("E", 0x2000),
         ],
     ),
@@ -152,51 +152,69 @@ def test_an_event_is_one_range_of_entries():
     assert pipe.reads == {"rank": 3, "records": 3}
 
 
-def test_an_exception_cuts_the_item_and_the_return_resumes_it():
+def test_an_exception_takes_the_block_it_cuts_whole():
     pipe = PipelinedDrain(Tables(table(SYSCALL)))
     pipe.run([at(0x1000), Event(Kind.EXCEPTION, 2, 0, 0x1008), at(0x1008), branch("E", 0x2000)])
-    assert pipe.items == [Item(0, 0, 1, stop=2), Item(0, 1, 1, start=2, resumed=True)]
-    assert pipe.reads["table"] == 2  # the cut block's index record and entry
+    assert pipe.items == [Item(0, 0, 2), Item(0, 1, 0, resumed=True)]  # both sends before the return
+    assert pipe.reads == {"rank": 3, "records": 3}  # the cut: the run's record and the next block's
+
+
+def test_a_return_elsewhere_from_inside_a_block_is_reported():
+    pipe = PipelinedDrain(Tables(table(SIGNAL, [(0x4000, 0x4008)])))
+    pipe.run(
+        [
+            at(0x1000),
+            Event(Kind.EXCEPTION, 2, 0, 0x1008),
+            at(0x3000),  # a handler run in the middle of the block
+            branch("E", 0x4000),
+            Event(Kind.EXCEPTION, 2, 0, 0x4008),
+            at(0x1008),
+        ]
+    )
+    assert pipe.reports == [
+        "the kernel returns to 0x3000, not to 0x1008 in the block it cut",
+        "a branch to 0x1008, neither the start of a block nor untracked code",
+    ]
 
 
 # The cycle model
 
 
 def test_one_walker_waits_for_each_walk():
-    costs = [Cost(records=1, lookups=0, table=0, serial=False, carried=False)] * 100
+    costs = [Cost(records=1, lookups=0, carried=False)] * 100
     result = simulate(costs, Design(rank_latency=3, record_latency=2, walkers=1))
     assert result.cycles == 100 * (3 + 2)
 
 
 def test_enough_walkers_take_one_event_a_cycle():
-    costs = [Cost(records=2, lookups=0, table=0, serial=False, carried=False)] * 1000
+    costs = [Cost(records=2, lookups=0, carried=False)] * 1000
     result = simulate(costs, Design(rank_latency=3, record_latency=2, walkers=8))
     assert result.cycles == 1000 - 1 + 3 + 2 + 2  # the last event's walk ends 7 cycles after it enters
     assert result.record_reads == 2000
 
 
 def test_the_record_ports_bound_the_rate():
-    costs = [Cost(records=4, lookups=0, table=0, serial=False, carried=False)] * 1000
+    costs = [Cost(records=4, lookups=0, carried=False)] * 1000
     result = simulate(costs, Design(walkers=16, record_ports=2))
     assert 1.99 < result.per_event < 2.05
 
 
-def test_a_serial_event_empties_the_pipeline():
-    walk = Cost(records=1, lookups=0, table=0, serial=False, carried=False)
-    exception = Cost(records=1, lookups=1, table=2, serial=True, carried=False)
-    design = Design(rank_latency=3, record_latency=2, table_read=40, serial=8)
+def test_an_exception_waits_only_for_the_walk_before_it():
+    walk = Cost(records=1, lookups=0, carried=False)
+    exception = Cost(records=2, lookups=1, carried=True)
+    design = Design(rank_latency=3, record_latency=2)
     alone = simulate([walk] * 10, design).cycles
-    assert simulate([walk] * 10 + [exception], design).cycles == alone + 8 + 3 + 2 + 2 * 40
+    assert simulate([walk] * 10 + [exception], design).cycles == alone + 2 * 2  # its lookup overlaps
 
 
 def test_the_costs_of_a_walk():
     events = [at(0x1000), Event(Kind.EXCEPTION, 2, 0, 0x1008), at(0x1008), branch("E", 0x2000)]
     costs = walks(events, PipelinedDrain(Tables(table(SYSCALL))))
-    assert [(c.records, c.lookups, c.table, c.serial, c.carried) for c in costs] == [
-        (0, 1, 0, True, False),  # at: a lookup
-        (1, 1, 2, True, False),  # the exception: rank, the run's record (the cut block starts it), the table
-        (0, 0, 0, True, False),  # the return: the saved spot
-        (1, 1, 0, False, True),  # the rest of the block and the next, then the branch's lookup
+    assert [(c.records, c.lookups, c.carried) for c in costs] == [
+        (0, 1, True),  # at: a lookup
+        (2, 1, True),  # the exception: where it falls, the run's record and the next block's
+        (0, 0, True),  # the return: where the exception left
+        (1, 0, True),  # the next block, from the cut one
     ]
 
 
@@ -213,16 +231,20 @@ def test_the_testbench_writes_the_pipelined_drain_s_files(tmp_path):
     assert read("pipe") == [0x1000, 0x401, 17, 3, 2, 0]  # 0x1000 to 0x2004: 1025 instructions
     assert read("counts")[:2] == [0, 2]
     assert read("runs") == [1 | 2 << 6, 0, 0]
-    assert read("items") == [
-        encode_item(Item(0, 0, 1, stop=2)),
-        encode_item(Item(0, 1, 1, start=2, resumed=True)),
-    ]
-    assert encode_item(Item(5, 7, 3)) == (5 << 96) | (7 << 64) | (3 << 32) | (NO_STOP << 16)
+    assert read("items") == [encode_item(Item(0, 0, 2)), encode_item(Item(0, 1, 0, resumed=True))]
+    assert encode_item(Item(5, 7, 3, resumed=True)) == (5 << 96) | (7 << 64) | (3 << 32) | 1
 
 
-@pytest.mark.parametrize("name", ["tiny", "forms", "signal", "fault"])
+@pytest.mark.parametrize("name", ["tiny", "forms", "fault"])
 def test_the_pipelined_walk_of_traced_programs_matches_qemu(name, traced, capsys):
     assert main(["drain", str(traced / f"{name}.elf"), str(traced / f"{name}.trace"), "--pipe"]) == 0
     out = capsys.readouterr().out
     assert "pipe blocks: the walk matches" in out
     assert "pipe sends: the walk matches" in out
+
+
+def test_the_pipelined_walk_reports_a_handler_qemu_runs_inside_a_block(traced, capsys):
+    assert main(["drain", str(traced / "signal.elf"), str(traced / "signal.trace"), "--pipe"]) == 1
+    out = capsys.readouterr().out
+    assert "sends: the walk matches" in out  # the sequential drain follows the handler
+    assert "pipe report: the kernel returns to" in out

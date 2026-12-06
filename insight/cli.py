@@ -349,11 +349,13 @@ def pipe(table: Table, events: list[Event], visits: list[int], sends: list[int])
     walk = PipelinedDrain(tables)
     costs = walks(events, walk)
     n = max(len(events), 1)
-    reads = ", ".join(f"{walk.reads[name] / n:.3f} {name}" for name in ("rank", "records", "table"))
+    reads = ", ".join(f"{walk.reads[name] / n:.3f} {name}" for name in ("rank", "records"))
     sizes = ", ".join(f"{value} {name}" for name, value in tables.sizes().items())
     out.write(
         f"pipe: {len(walk.items)} items; per event {reads} reads; {sizes}; {len(walk.reports)} reports\n"
     )
+    for report in walk.reports[:20]:
+        out.write(f"pipe report: {report}\n")
     ok = matches("pipe ", walk, visits, sends)
     for design in (
         Design(),

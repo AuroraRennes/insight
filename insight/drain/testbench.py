@@ -19,15 +19,11 @@ if TYPE_CHECKING:
     from insight.drain.table import Table
 
 INDEX_ALIGN = 8
-NO_STOP = 0x7FFF  # an item's stop field when no exception cut it
 
 
 def encode_item(item: Item) -> int:
-    """An item as 128 bits: first entry, last entry, sends, then the resumed bit (31), the stop (30:16,
-    NO_STOP for none) and the start (14:0)."""
-    stop = NO_STOP if item.stop is None else item.stop
-    flags = (item.resumed << 31) | (stop << 16) | item.start
-    return item.first << 96 | item.last << 64 | item.sends << 32 | flags
+    """An item as 128 bits: first entry, last entry, sends, then the resumed bit (0)."""
+    return item.first << 96 | item.last << 64 | item.sends << 32 | item.resumed
 
 
 def encode_entry(entry: Entry) -> bytes:
