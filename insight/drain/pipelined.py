@@ -1,15 +1,19 @@
-"""The pipelined drain's tables: the rank map and the run records."""
+"""The pipelined drain's tables (the rank map and the run records) and its walk of them, an item per event."""
 
 from __future__ import annotations
 
 import struct
+from collections import Counter
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from insight.annotations.framing import INSTRUCTION_SIZE
+from insight.drain.events import OUTSIDE, Event, Kind
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from insight.annotations.framing import Entry
     from insight.drain.table import Table
 
@@ -147,3 +151,217 @@ class Tables:
 
 # The walk
 # \_________
+
+
+@dataclass(frozen=True)
+class Item:
+    """One event's blocks: entries first to last, and their sends."""
+
+    first: int
+    last: int
+    sends: int
+    start: int = 0  # the first entry's first instruction: not 0 after a return into a block
+    resumed: bool = False  # the first entry was entered before: its start is not a new visit
+    stop: int | None = None  # where an exception cut the last entry
+
+
+@dataclass(frozen=True)
+class Spot:
+    """Where execution is: an entry and an instruction in it, or untracked code (entry None)."""
+
+    entry: int | None
+    offset: int = 0
+    taken: int = 0  # the entry's sends already counted
+    resumed: bool = False
+    address: int = 0
+
+
+@dataclass
+class PipelinedDrain:
+    """Walks each event from its start, one run record per atom, and gives an item per event; reads
+    the table (the hardware's DDR4) only for a block an exception cuts."""
+
+    tables: Tables
+    where: Spot | None = None
+    resume: tuple[int, Spot | None] | None = None
+    interrupted: list[tuple[int, Spot | None]] = field(default_factory=list)
+    items: list[Item] = field(default_factory=list)
+    reports: list[str] = field(default_factory=list)
+    reads: Counter[str] = field(default_factory=Counter)  # rank, records, table (DDR4 reads)
+    stats: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def entries(self) -> list[Entry]:
+        return self.tables.table.entries
+
+    def report(self, message: str) -> None:
+        self.reports.append(message)
+
+    def record(self, k: int) -> Run:
+        self.reads["records"] += 1
+        return self.tables.runs[k]
+
+    def entry(self, k: int) -> Entry:
+        self.reads["table"] += 2  # its index record, then the entry
+        return self.entries[k]
+
+    def go(self, target: int) -> Spot | None:
+        """A taken branch or a return from the kernel to target."""
+        self.reads["rank"] += 1
+        if target == OUTSIDE:
+            self.report("a branch leaves the traced code")
+            return None
+        k = self.tables.rank.lookup(target)
+        if k is not None:
+            return Spot(k)
+        if self.tables.table.skipped(target):
+            return Spot(None, address=target)
+        self.report(f"a branch to {target:#x}, neither the start of a block nor untracked code")
+        return None
+
+    def walk(self, atoms: str, target: int | None) -> None:
+        """An event's atoms, the last one E to target when target is given."""
+        first: Spot | None = None  # where the item starts
+        first_entry = 0
+        last = 0
+        sends = 0
+        for i, atom in enumerate(atoms):
+            taken = target if i == len(atoms) - 1 else None
+            spot = self.where
+            if spot is None or spot.entry is None:
+                self.stats["atoms untracked"] += 1
+                if taken is not None:
+                    self.where = self.go(taken)
+                continue
+            k = spot.entry
+            run = self.record(k)
+            if first is None:
+                first, first_entry = spot, k
+            sends += run.sends - spot.taken
+            last = k + run.length
+            if run.open:
+                self.report(f"execution continues after the last entry, {self.entries[last].address:#x}")
+                self.where = None
+                break
+            self.stats["blocks with an atom"] += 1
+            if atom == "N":
+                if last + 1 >= len(self.entries):
+                    self.report(f"execution continues after the last entry, {self.entries[last].address:#x}")
+                    self.where = None
+                    break
+                self.where = Spot(last + 1)
+            elif taken is not None:
+                self.where = self.go(taken)
+            else:
+                self.report(f"an E atom without a target after {self.entries[last].address:#x}")
+                self.where = None
+                break
+        if first is not None:
+            self.items.append(Item(first_entry, last, sends, first.offset, first.resumed))
+
+    def exception(self, address: int) -> None:
+        """Execution got to address, then left for the kernel."""
+        spot = self.where
+        saved: Spot | None = spot
+        if spot is not None and spot.entry is None:
+            saved = Spot(None, address=address)
+        elif spot is not None and spot.entry is not None:
+            saved = self.cut(spot, spot.entry, address)
+        self.resume = (address, saved)
+        self.where = None
+
+    def cut(self, spot: Spot, k: int, address: int) -> Spot | None:
+        """The item from spot to address, inside the run from k; where execution resumes."""
+        self.reads["rank"] += 1
+        j = self.tables.rank.containing(address)
+        if j is not None and j > k:
+            previous = self.entries[j - 1]
+            if address == previous.end and not previous.waypoint:
+                j -= 1  # the end of the block before, which the walk reaches first
+        run = self.record(k)
+        entry = self.entry(j) if j is not None else None
+        low = None if entry is None else entry.address + INSTRUCTION_SIZE * (spot.offset if j == k else 0)
+        if (
+            j is None
+            or entry is None
+            or low is None
+            or not k <= j <= k + run.length
+            or not (low <= address < entry.end or (address == entry.end and not entry.waypoint))
+        ):
+            self.report(f"an exception at {address:#x}, outside the run from {self.entries[k].address:#x}")
+            return None
+        offset = (address - entry.address) // INSTRUCTION_SIZE
+        before = sum(index < offset for index in entry.sends)
+        sends = (run.sends - self.record(j).sends if j > k else 0) + before - spot.taken
+        self.items.append(Item(k, j, sends, spot.offset, spot.resumed, offset))
+        return Spot(j, offset, before, resumed=True)
+
+    def find(self, address: int) -> Spot | None:
+        self.reads["rank"] += 1
+        k = self.tables.rank.lookup(address)
+        if k is not None:
+            return Spot(k)
+        return Spot(None, address=address) if self.tables.table.skipped(address) else None
+
+    def reenter(self, address: int) -> None:
+        """Execution is at address without a traced branch: back from the kernel, or a sync."""
+        if self.interrupted and self.interrupted[-1][0] == address:
+            _, spot = self.interrupted.pop()
+            self.where = spot if spot is not None else self.find(address)
+            self.resume = None
+            return
+        if self.resume is not None:
+            resume, spot = self.resume
+            self.resume = None
+            if resume == address:
+                self.where = spot if spot is not None else self.find(address)
+                return
+            self.interrupted.append((resume, spot))
+            self.stats["signals"] += 1
+        self.where = self.go(address)
+
+    def feed(self, event: Event) -> None:
+        self.stats["events"] += 1
+        if event.kind is Kind.BRANCH and event.count == 0:
+            self.reenter(event.address)
+        elif event.kind in {Kind.BRANCH, Kind.ATOMS}:
+            self.walk(event.atom_string(), event.address if event.kind is Kind.BRANCH else None)
+        elif event.kind is Kind.EXCEPTION:
+            self.stats["exceptions"] += 1
+            self.exception(event.address)
+        else:
+            self.stats[f"position lost ({event.kind.name})"] += 1
+            self.where = None
+            self.resume = None
+
+    def run(self, events: Iterable[Event]) -> None:
+        for event in events:
+            self.feed(event)
+
+    def taken(self) -> tuple[list[int], list[int]]:
+        """The blocks entered from their start and the sends taken, by address."""
+        # The sequential drain counts a block when a branch enters it, so the last target counts,
+        # though no event walks it; a block entered but never walked (the position lost) is in no item.
+        visits, sends = expand(self.entries, self.items)
+        spot = self.where
+        if spot is not None and spot.entry is not None and spot.offset == 0 and not spot.resumed:
+            visits.append(self.entries[spot.entry].address)
+        return visits, sends
+
+
+def expand(entries: list[Entry], items: Iterable[Item]) -> tuple[list[int], list[int]]:
+    """The blocks entered from their start and the sends taken, by address, that items stand for:
+    what the back end would take from them, comparable with the sequential drain's visits and sends."""
+    visits: list[int] = []
+    sends: list[int] = []
+    for item in items:
+        for k in range(item.first, item.last + 1):
+            entry = entries[k]
+            low = item.start if k == item.first else 0
+            high = item.stop if k == item.last and item.stop is not None else entry.count
+            if low == 0 and not (k == item.first and item.resumed):
+                visits.append(entry.address)
+            sends += [
+                entry.address + INSTRUCTION_SIZE * index for index in entry.sends if low <= index < high
+            ]
+    return visits, sends
